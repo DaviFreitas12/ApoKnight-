@@ -30,7 +30,6 @@ object SoundEngine {
     private const val SAMPLE_RATE = 22050
 
     init {
-        // Pré-gera os efeitos sonoros sintetizados na memória (zero arquivos externos)
         for (type in SfxType.values()) {
             cache[type] = synthesize(type)
         }

@@ -19,21 +19,25 @@ data class Weapon(
     val type: WeaponType,
     val damage: Int,
     val cooldown: Float,
+    val energyCost: Int,
     val bulletSpeed: Float = 0f,
     val range: Float = 900f,
     val color: Int
 )
 
 object WeaponCatalog {
-    val pistol = Weapon("Pistola de Ferrolho", WeaponType.PISTOL, damage = 15, cooldown = 0.23f, bulletSpeed = 1200f, range = 950f, color = 0xFFFFC107.toInt())
-    val drumSmg = Weapon("Metralhadora de Tambor", WeaponType.DRUM_SMG, damage = 9, cooldown = 0.11f, bulletSpeed = 1140f, range = 820f, color = 0xFFFFB74D.toInt())
-    val machete = Weapon("Facão de Mola", WeaponType.MACHETE, damage = 28, cooldown = 0.34f, range = 145f, color = 0xFF4DD0E1.toInt())
-    val shotgun = Weapon("Escopeta Serrada", WeaponType.SHOTGUN, damage = 11, cooldown = 0.60f, bulletSpeed = 1040f, range = 560f, color = 0xFFFF7043.toInt())
-    val flamethrower = Weapon("Lança-Chamas Sucata", WeaponType.FLAMETHROWER, damage = 7, cooldown = 0.09f, bulletSpeed = 680f, range = 360f, color = 0xFFFF5722.toInt())
-    val plasmaRifle = Weapon("Rifle de Plasma", WeaponType.PLASMA_RIFLE, damage = 25, cooldown = 0.36f, bulletSpeed = 900f, range = 1050f, color = 0xFFE040FB.toInt())
-    val arcCannon = Weapon("Canhão de Arco", WeaponType.ARC_CANNON, damage = 20, cooldown = 0.44f, bulletSpeed = 1120f, range = 920f, color = 0xFF00E5FF.toInt())
-    val railgun = Weapon("Rifle Railgun", WeaponType.RAILGUN, damage = 58, cooldown = 0.85f, bulletSpeed = 1950f, range = 1300f, color = 0xFF18FFFF.toInt())
-    val hammer = Weapon("Marreta Hidráulica", WeaponType.HYDRAULIC_HAMMER, damage = 46, cooldown = 0.65f, range = 175f, color = 0xFFFF5252.toInt())
+    // Igual Soul Knight: Pistola e armas Melee custam 0 de Energia!
+    val pistol = Weapon("Pistola de Ferrolho", WeaponType.PISTOL, damage = 15, cooldown = 0.23f, energyCost = 0, bulletSpeed = 1220f, range = 950f, color = 0xFFFFC107.toInt())
+    val machete = Weapon("Facão de Mola", WeaponType.MACHETE, damage = 28, cooldown = 0.33f, energyCost = 0, range = 148f, color = 0xFF4DD0E1.toInt())
+    val hammer = Weapon("Marreta Hidráulica", WeaponType.HYDRAULIC_HAMMER, damage = 48, cooldown = 0.62f, energyCost = 0, range = 178f, color = 0xFFFF5252.toInt())
+
+    // Armas de fogo/energia com custo baixo de Energia
+    val drumSmg = Weapon("Metralhadora Tambor", WeaponType.DRUM_SMG, damage = 10, cooldown = 0.11f, energyCost = 1, bulletSpeed = 1150f, range = 840f, color = 0xFFFFB74D.toInt())
+    val flamethrower = Weapon("Lança-Chamas Sucata", WeaponType.FLAMETHROWER, damage = 8, cooldown = 0.09f, energyCost = 1, bulletSpeed = 690f, range = 370f, color = 0xFFFF5722.toInt())
+    val shotgun = Weapon("Escopeta Serrada", WeaponType.SHOTGUN, damage = 11, cooldown = 0.56f, energyCost = 2, bulletSpeed = 1050f, range = 580f, color = 0xFFFF7043.toInt())
+    val arcCannon = Weapon("Canhão de Arco", WeaponType.ARC_CANNON, damage = 22, cooldown = 0.42f, energyCost = 2, bulletSpeed = 1140f, range = 940f, color = 0xFF00E5FF.toInt())
+    val plasmaRifle = Weapon("Rifle de Plasma", WeaponType.PLASMA_RIFLE, damage = 28, cooldown = 0.35f, energyCost = 3, bulletSpeed = 920f, range = 1060f, color = 0xFFE040FB.toInt())
+    val railgun = Weapon("Rifle Railgun", WeaponType.RAILGUN, damage = 66, cooldown = 0.78f, energyCost = 4, bulletSpeed = 1980f, range = 1320f, color = 0xFF18FFFF.toInt())
 
     val allWeapons = listOf(pistol, drumSmg, machete, shotgun, flamethrower, plasmaRifle, arcCannon, railgun, hammer)
 
@@ -47,14 +51,14 @@ data class Player(
     var x: Float,
     var y: Float,
     val hero: HeroSpec,
-    val radius: Float = 28f,
+    val radius: Float = 26f,
     var hp: Int,
-    val maxHp: Int,
+    var maxHp: Int,
     var shield: Float,
-    val maxShield: Float,
+    var maxShield: Float,
     var shieldRegenDelay: Float = 0f,
     var energy: Float,
-    val maxEnergy: Float,
+    var maxEnergy: Float,
     var aimAngle: Float = 0f,
     var invulnTimer: Float = 0f,
     var dashTimer: Float = 0f,
@@ -65,27 +69,30 @@ data class Player(
     var attackCooldown: Float = 0f,
     var slashAnimTimer: Float = 0f,
     var slashAngle: Float = 0f,
+    var walkAnimTimer: Float = 0f,
 
-    // Buffs das cartas do Deck
-    var incendiaryCharges: Int = 0,
-    var cryoCharges: Int = 0,
-    var shrapnelCharges: Int = 0,
-    var tripleShotCharges: Int = 0,
-    var piercingCharges: Int = 0,
-    var sonicSlashCharges: Int = 0,
-    var overclockTimer: Float = 0f,
-    var berserkTimer: Float = 0f,
-    var mirrorShieldTimer: Float = 0f,
-    var scrapMagnetTimer: Float = 0f,
-    var siphonTimer: Float = 0f,
+    // Deck de Cartas Passivas (Id -> Nível 1..3)
+    val passiveDeck: MutableMap<PassiveCardId, Int> = mutableMapOf(),
     var orbitalShields: Int = 0,
+    var orbitalRegenTimer: Float = 0f,
     var orbitalAngle: Float = 0f,
+    var autoMineTimer: Float = 3.5f,
 
     val weapons: MutableList<Weapon>,
     var currentWeaponIndex: Int = 0
 ) {
     val currentWeapon: Weapon get() = weapons[currentWeaponIndex]
+    fun passiveLevel(id: PassiveCardId): Int = passiveDeck[id] ?: 0
 }
+
+data class EnergyOrb(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    val amount: Int = 12,
+    var life: Float = 18f
+)
 
 data class AutoTurret(
     val x: Float,
@@ -143,6 +150,7 @@ data class Bullet(
     val isCryo: Boolean = false,
     val isShrapnel: Boolean = false,
     val isArcChain: Boolean = false,
+    val isCrit: Boolean = false,
     var pierceRemaining: Int = 0,
     val isSonicWave: Boolean = false,
     val hitEnemies: MutableSet<Enemy> = mutableSetOf()

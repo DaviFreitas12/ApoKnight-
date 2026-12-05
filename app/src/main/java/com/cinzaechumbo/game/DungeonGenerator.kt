@@ -6,27 +6,44 @@ import kotlin.math.abs
 data class BiomeTheme(
     val name: String,
     val floorColor: Int,
+    val floorAltColor: Int,
     val gridColor: Int,
     val wallColor: Int,
+    val wallTopColor: Int,
     val coverFillColor: Int,
     val coverBorderColor: Int
 )
 
 object BiomeCatalog {
+    val shelterBase = BiomeTheme(
+        name = "O ABRIGO (BASE)",
+        floorColor = 0xFF232931.toInt(),
+        floorAltColor = 0xFF282F38.toInt(),
+        gridColor = 0xFF1A1F26.toInt(),
+        wallColor = 0xFF455A64.toInt(),
+        wallTopColor = 0xFF607D8B.toInt(),
+        coverFillColor = 0xFF37474F.toInt(),
+        coverBorderColor = 0xFFFFCA28.toInt()
+    )
+
     private val rustSector = BiomeTheme(
         name = "SETOR FERRUGEM",
-        floorColor = 0xFF1D2228.toInt(),
-        gridColor = 0xFF262C34.toInt(),
-        wallColor = 0xFFD84315.toInt(),
+        floorColor = 0xFF1E2229.toInt(),
+        floorAltColor = 0xFF232830.toInt(),
+        gridColor = 0xFF16191F.toInt(),
+        wallColor = 0xFFB83B14.toInt(),
+        wallTopColor = 0xFFE65100.toInt(),
         coverFillColor = 0xFF37474F.toInt(),
         coverBorderColor = 0xFFFF8F00.toInt()
     )
 
     private val toxicPlant = BiomeTheme(
         name = "USINA TÓXICA",
-        floorColor = 0xFF18241E.toInt(),
-        gridColor = 0xFF22332A.toInt(),
-        wallColor = 0xFF43A047.toInt(),
+        floorColor = 0xFF19241E.toInt(),
+        floorAltColor = 0xFF1E2B24.toInt(),
+        gridColor = 0xFF121B16.toInt(),
+        wallColor = 0xFF2E7D32.toInt(),
+        wallTopColor = 0xFF4CAF50.toInt(),
         coverFillColor = 0xFF2E3B32.toInt(),
         coverBorderColor = 0xFF76FF03.toInt()
     )
@@ -34,8 +51,10 @@ object BiomeCatalog {
     private val cryoCore = BiomeTheme(
         name = "NÚCLEO CRIOGÊNICO",
         floorColor = 0xFF161E29.toInt(),
-        gridColor = 0xFF1F2B3B.toInt(),
-        wallColor = 0xFF00ACC1.toInt(),
+        floorAltColor = 0xFF1B2533.toInt(),
+        gridColor = 0xFF10161F.toInt(),
+        wallColor = 0xFF00838F.toInt(),
+        wallTopColor = 0xFF00BCD4.toInt(),
         coverFillColor = 0xFF283545.toInt(),
         coverBorderColor = 0xFF00E5FF.toInt()
     )

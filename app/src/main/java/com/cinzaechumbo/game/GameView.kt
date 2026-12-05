@@ -18,10 +18,24 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class GameScreenState {
-    SHELTER_HUB,
-    IN_RUN
+enum class GameLocation {
+    SHELTER_BASE,
+    DUNGEON_RUN
 }
+
+enum class BaseSpotType {
+    HERO_NPC,
+    WORKBENCH,
+    BASE_CHEST,
+    DUNGEON_PORTAL
+}
+
+data class BaseSpot(
+    val type: BaseSpotType,
+    val x: Float,
+    val y: Float,
+    val heroSpec: HeroSpec? = null
+)
 
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
 
@@ -29,20 +43,34 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     @Volatile private var isRunning = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val metaSave = MetaSaveManager(context)
+    private val sprites = SpriteBank(context)
 
-    private var screenState = GameScreenState.SHELTER_HUB
+    private var location = GameLocation.SHELTER_BASE
     private var screenW = 1280f
     private var screenH = 720f
 
-    // Áreas clicáveis do Hub (O Abrigo)
-    private val heroCardRects = mutableListOf<RectF>()
-    private val upgradeHpRect = RectF()
-    private val upgradeShieldRect = RectF()
-    private val upgradeEnergyRect = RectF()
-    private val enterZoneBtnRect = RectF()
-    private val hubSoundBtnRect = RectF()
+    // Sala Interativa da Base (Living Room estilo Soul Knight)
+    private val baseRect = RectF(-620f, -440f, 620f, 440f)
+    private val baseSpots = mutableListOf<BaseSpot>()
+    private var nearestBaseSpot: BaseSpot? = null
+    private var baseChestOpened = false
+    private val dummyPosX = 430f
+    private val dummyPosY = 180f
+    private var dummyHitFlash = 0f
 
-    // Pausa durante a partida
+    // Modal da Oficina na Base
+    private var isWorkbenchOpen = false
+    private val upgHpRect = RectF()
+    private val upgShieldRect = RectF()
+    private val upgEnergyRect = RectF()
+    private val closeWorkbenchRect = RectF()
+
+    // Modal do Deck de Passivas durante a Run
+    private var isDeckModalOpen = false
+    private val deckHudBtnRect = RectF()
+    private val closeDeckModalRect = RectF()
+
+    // Pausa
     private var isPaused = false
     private val pauseBtnRect = RectF()
     private val resumeBtnRect = RectF()
@@ -55,13 +83,14 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private var shakeTimer = 0f
     private var shakeIntensity = 0f
 
-    // Estado da Run
+    // Estado do Jogador e da Run
     private lateinit var player: Player
     private lateinit var dungeon: DungeonFloor
     private var activeCombatRoom: DungeonRoom? = null
 
     private val enemies = mutableListOf<Enemy>()
     private val bullets = mutableListOf<Bullet>()
+    private val energyOrbs = mutableListOf<EnergyOrb>()
     private val mines = mutableListOf<ProximityMine>()
     private val turrets = mutableListOf<AutoTurret>()
     private val stasisFields = mutableListOf<StasisField>()
@@ -74,16 +103,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private val particles = mutableListOf<Particle>()
     private val floatingTexts = mutableListOf<FloatingText>()
 
-    // Sistema de Deck em Tempo Real
-    private val fullDeck = mutableListOf<DeckCard>()
-    private val drawPile = mutableListOf<DeckCard>()
-    private val discardPile = mutableListOf<DeckCard>()
-    private val handCards = mutableListOf<DeckCard>()
-    private val handCardRects = mutableListOf<RectF>()
-
-    // Draft nos Terminais
+    // Draft de Cartas Passivas (Terminais e Fim de Andar)
     private var isDrafting = false
-    private var draftOptions: List<DeckCard> = emptyList()
+    private var draftAdvanceFloorAfter = false
+    private var draftOptions: List<PassiveCard> = emptyList()
     private val draftOptionRects = mutableListOf<RectF>()
     private val skipDraftRect = RectF()
 
@@ -127,10 +150,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     init {
         holder.addCallback(this)
         isFocusable = true
+        enterShelterBase()
     }
 
-    private fun startNewRun() {
-        val heroSpec = HeroCatalog.byId(metaSave.selectedHeroId)
+    private fun buildPlayerFromHero(heroSpec: HeroSpec, x: Float, y: Float): Player {
         val bonusHp = metaSave.hpUpgradeLevel
         val bonusShield = metaSave.shieldUpgradeLevel.toFloat()
         val bonusEnergy = metaSave.energyUpgradeLevel * 15f
@@ -139,26 +162,72 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val totalShield = heroSpec.baseShield + bonusShield
         val totalEnergy = heroSpec.baseEnergy + bonusEnergy
 
-        player = Player(
-            x = 0f,
-            y = 0f,
+        val p = Player(
+            x = x,
+            y = y,
             hero = heroSpec,
             hp = totalHp,
             maxHp = totalHp,
             shield = totalShield,
             maxShield = totalShield,
-            energy = totalEnergy * 0.75f,
+            energy = totalEnergy,
             maxEnergy = totalEnergy,
             weapons = heroSpec.starterWeapons.toMutableList()
         )
+        // Adiciona a carta passiva inata do personagem no Deck
+        grantPassiveCard(p, heroSpec.starterPassiveCard, silent = true)
+        return p
+    }
 
-        fullDeck.clear()
-        fullDeck.addAll(CardCatalog.createStarterDeck(heroSpec.id))
-        drawPile.clear()
-        discardPile.clear()
-        handCards.clear()
-        drawPile.addAll(fullDeck.shuffled())
-        refillHand()
+    private fun enterShelterBase() {
+        location = GameLocation.SHELTER_BASE
+        enemies.clear()
+        bullets.clear()
+        energyOrbs.clear()
+        mines.clear()
+        turrets.clear()
+        stasisFields.clear()
+        shockwaves.clear()
+        lightningArcs.clear()
+        chests.clear()
+        terminals.clear()
+        floorPortal = null
+        activeCombatRoom = null
+
+        isGameOver = false
+        isDrafting = false
+        isPaused = false
+        isWorkbenchOpen = false
+        isDeckModalOpen = false
+        baseChestOpened = false
+        movePointerId = -1
+        inputDirX = 0f
+        inputDirY = 0f
+        isFiring = false
+        firePointerId = -1
+
+        val currentHero = HeroCatalog.byId(metaSave.selectedHeroId)
+        player = buildPlayerFromHero(currentHero, 0f, 150f)
+        camX = player.x
+        camY = player.y
+
+        baseSpots.clear()
+        baseSpots.add(BaseSpot(BaseSpotType.DUNGEON_PORTAL, 0f, -330f))
+        baseSpots.add(BaseSpot(BaseSpotType.HERO_NPC, -340f, -80f, HeroCatalog.byId(HeroId.SCAVENGER)))
+        baseSpots.add(BaseSpot(BaseSpotType.HERO_NPC, -170f, -150f, HeroCatalog.byId(HeroId.PYROMANCER)))
+        baseSpots.add(BaseSpot(BaseSpotType.HERO_NPC, 170f, -150f, HeroCatalog.byId(HeroId.TECHNOPATH)))
+        baseSpots.add(BaseSpot(BaseSpotType.WORKBENCH, -420f, 180f))
+        baseSpots.add(BaseSpot(BaseSpotType.BASE_CHEST, 340f, -80f))
+
+        showBanner("O ABRIGO — CAMINHE ATÉ UM HERÓI OU ENTRE NO PORTAL")
+    }
+
+    private fun startDungeonRun() {
+        val currentWeapons = player.weapons.toMutableList()
+        val heroSpec = HeroCatalog.byId(metaSave.selectedHeroId)
+        player = buildPlayerFromHero(heroSpec, 0f, 0f)
+        player.weapons.clear()
+        player.weapons.addAll(currentWeapons)
 
         floorNum = 1
         kills = 0
@@ -166,20 +235,15 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         isGameOver = false
         isDrafting = false
         isPaused = false
-        movePointerId = -1
-        inputDirX = 0f
-        inputDirY = 0f
-        isFiring = false
-        firePointerId = -1
-
-        updateUILayoutRects()
+        isDeckModalOpen = false
+        location = GameLocation.DUNGEON_RUN
         loadFloor(floorNum)
-        screenState = GameScreenState.IN_RUN
     }
 
     private fun loadFloor(level: Int) {
         enemies.clear()
         bullets.clear()
+        energyOrbs.clear()
         mines.clear()
         turrets.clear()
         stasisFields.clear()
@@ -207,161 +271,50 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         showBanner("ANDAR $level — ${dungeon.biome.name}")
     }
 
-    private fun showBanner(text: String, duration: Float = 2.1f) {
+    private fun showBanner(text: String, duration: Float = 2.2f) {
         bannerText = text
         bannerTimer = duration
     }
 
-    private fun refillHand() {
-        val targetHand = if (::player.isInitialized) player.hero.handSize else 3
-        while (handCards.size < targetHand) {
-            if (drawPile.isEmpty()) {
-                if (discardPile.isEmpty()) break
-                drawPile.addAll(discardPile.shuffled())
-                discardPile.clear()
-            }
-            handCards.add(drawPile.removeAt(0))
-        }
-    }
+    private fun grantPassiveCard(targetPlayer: Player, cardId: PassiveCardId, silent: Boolean = false) {
+        val card = PassiveCardCatalog.byId(cardId)
+        val prev = targetPlayer.passiveDeck[cardId] ?: 0
+        val next = min(card.maxLevel, prev + 1)
+        targetPlayer.passiveDeck[cardId] = next
 
-    private fun playHandCard(index: Int) {
-        if (index !in handCards.indices) return
-        val card = handCards[index]
-        if (player.energy < card.cost) {
-            floatingTexts.add(FloatingText(player.x, player.y - 45f, "SEM ENERGIA!", 0xFFFF5252.toInt()))
-            return
+        // Efeitos imediatos ao ganhar/evoluir certas passivas
+        if (cardId == PassiveCardId.MIRROR_SHIELD) {
+            targetPlayer.orbitalShields = min(3, next)
+        }
+        if (cardId == PassiveCardId.ENERGY_REACTOR && next > prev) {
+            targetPlayer.maxEnergy += 35f
+            targetPlayer.energy = min(targetPlayer.maxEnergy, targetPlayer.energy + 35f)
         }
 
-        player.energy -= card.cost
-        handCards.removeAt(index)
-        discardPile.add(card)
-        refillHand()
-        SoundEngine.play(SfxType.CARD_PLAY)
-
-        if (player.hero.id == HeroId.TECHNOPATH && player.shield < player.maxShield) {
-            player.shield = min(player.maxShield, player.shield + 1f)
-        }
-
-        applyCardEffect(card)
-    }
-
-    private fun applyCardEffect(card: DeckCard) {
-        floatingTexts.add(FloatingText(player.x, player.y - 48f, card.name.uppercase(), card.category.accentColor))
-        spawnParticles(player.x, player.y, 14, card.category.accentColor, 230f)
-
-        when (card.id) {
-            CardEffectId.INCENDIARY_ROUNDS -> player.incendiaryCharges += 12
-            CardEffectId.CRYO_ROUNDS -> player.cryoCharges += 10
-            CardEffectId.SHRAPNEL_SHOT -> player.shrapnelCharges += 8
-            CardEffectId.TRIPLE_BARREL -> player.tripleShotCharges += 7
-            CardEffectId.PIERCING_CORE -> player.piercingCharges += 10
-            CardEffectId.BERSERK_FURY -> {
-                player.berserkTimer = max(player.berserkTimer, 5.5f)
-                shockwaves.add(ShockwaveRing(player.x, player.y, 20f, 150f, 0xFFFF5252.toInt()))
-            }
-            CardEffectId.SONIC_SLASH -> player.sonicSlashCharges += 5
-            CardEffectId.OVERCLOCK -> {
-                player.overclockTimer = max(player.overclockTimer, 5.0f)
-                shockwaves.add(ShockwaveRing(player.x, player.y, 20f, 140f, 0xFFAB47BC.toInt()))
-            }
-            CardEffectId.EMP_PULSE -> {
-                val empRadius = 340f
-                shockwaves.add(ShockwaveRing(player.x, player.y, 25f, empRadius, 0xFF29B6F6.toInt()))
-                triggerShake(0.16f, 12f)
-                SoundEngine.play(SfxType.EXPLOSION)
-
-                val bIter = bullets.iterator()
-                while (bIter.hasNext()) {
-                    val b = bIter.next()
-                    if (!b.fromPlayer && hypot(b.x - player.x, b.y - player.y) <= empRadius) {
-                        spawnParticles(b.x, b.y, 5, 0xFF29B6F6.toInt(), 180f)
-                        bIter.remove()
-                    }
-                }
-                val eIter = enemies.iterator()
-                while (eIter.hasNext()) {
-                    val e = eIter.next()
-                    if (hypot(e.x - player.x, e.y - player.y) <= empRadius) {
-                        e.stunTimer = max(e.stunTimer, 2.5f)
-                        damageEnemy(e, 15, eIter, 0xFF29B6F6.toInt())
-                    }
-                }
-            }
-            CardEffectId.SCRAP_BARRIER -> {
-                player.shield = min(player.maxShield, player.shield + 2f)
-                player.orbitalShields = min(4, player.orbitalShields + 2)
-                shockwaves.add(ShockwaveRing(player.x, player.y, 20f, 120f, 0xFF66BB6A.toInt()))
-            }
-            CardEffectId.MIRROR_SHIELD -> {
-                player.mirrorShieldTimer = max(player.mirrorShieldTimer, 4.5f)
-                shockwaves.add(ShockwaveRing(player.x, player.y, 24f, 130f, 0xFF00E5FF.toInt()))
-            }
-            CardEffectId.PROXIMITY_MINE -> mines.add(ProximityMine(player.x, player.y))
-            CardEffectId.BLOOD_SIPHON -> player.siphonTimer = max(player.siphonTimer, 6.0f)
-            CardEffectId.SCRAP_MAGNET -> player.scrapMagnetTimer = max(player.scrapMagnetTimer, 8.0f)
-            CardEffectId.QUICK_CYCLE -> {
-                discardPile.addAll(handCards)
-                handCards.clear()
-                refillHand()
-                player.dashCooldown = 0f
-                player.energy = min(player.maxEnergy, player.energy + 10f)
-            }
-            CardEffectId.ENERGY_SIPHON -> {
-                val sacrificed = min(player.shield, 2f)
-                player.shield -= sacrificed
-                player.energy = min(player.maxEnergy, player.energy + 45f)
-                shockwaves.add(ShockwaveRing(player.x, player.y, 18f, 110f, 0xFFFFB300.toInt()))
-            }
-            CardEffectId.BULLET_NOVA -> {
-                SoundEngine.play(SfxType.SHOOT_SHOTGUN)
-                val count = 18
-                for (i in 0 until count) {
-                    val ang = i * (2f * PI.toFloat() / count)
-                    bullets.add(
-                        Bullet(
-                            x = player.x + cos(ang) * 32f,
-                            y = player.y + sin(ang) * 32f,
-                            vx = cos(ang) * 980f,
-                            vy = sin(ang) * 980f,
-                            radius = 8f,
-                            damage = 22,
-                            fromPlayer = true,
-                            color = 0xFFFFCA28.toInt(),
-                            life = 1.1f
-                        )
-                    )
-                }
-            }
-            CardEffectId.UNSTABLE_NOVA -> {
-                val novaRadius = 380f
-                shockwaves.add(ShockwaveRing(player.x, player.y, 30f, novaRadius, 0xFFFF7043.toInt()))
-                triggerShake(0.24f, 16f)
-                SoundEngine.play(SfxType.EXPLOSION)
-                val eIter = enemies.iterator()
-                while (eIter.hasNext()) {
-                    val e = eIter.next()
-                    if (hypot(e.x - player.x, e.y - player.y) <= novaRadius) {
-                        val pushAngle = atan2(e.y - player.y, e.x - player.x)
-                        e.x += cos(pushAngle) * 65f
-                        e.y += sin(pushAngle) * 65f
-                        damageEnemy(e, 42, eIter, 0xFFFF7043.toInt())
-                    }
-                }
-            }
+        if (!silent) {
+            floatingTexts.add(
+                FloatingText(
+                    targetPlayer.x,
+                    targetPlayer.y - 52f,
+                    "PASSIVA: ${card.name} Nv.$next",
+                    card.category.accentColor
+                )
+            )
+            spawnParticles(targetPlayer.x, targetPlayer.y, 16, card.category.accentColor, 220f)
         }
     }
 
     private fun triggerHeroSkill() {
         if (player.skillCooldown > 0f) return
         player.skillCooldown = player.hero.skillCooldown
-        floatingTexts.add(FloatingText(player.x, player.y - 54f, "${player.hero.skillName}!", player.hero.visorColor))
+        floatingTexts.add(FloatingText(player.x, player.y - 54f, "${player.hero.skillName}!", player.hero.accentColor))
 
         when (player.hero.id) {
             HeroId.SCAVENGER -> {
                 SoundEngine.play(SfxType.PICKUP)
                 turrets.add(AutoTurret(player.x, player.y, life = 8.0f))
-                shockwaves.add(ShockwaveRing(player.x, player.y, 16f, 110f, 0xFF26A69A.toInt()))
-                spawnParticles(player.x, player.y, 14, 0xFF26A69A.toInt(), 200f)
+                shockwaves.add(ShockwaveRing(player.x, player.y, 16f, 110f, 0xFF10B981.toInt()))
+                spawnParticles(player.x, player.y, 14, 0xFF10B981.toInt(), 200f)
             }
             HeroId.PYROMANCER -> {
                 SoundEngine.play(SfxType.EXPLOSION)
@@ -394,7 +347,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             if (!room.isDiscovered && room.rect.contains(player.x, player.y)) {
                 room.isDiscovered = true
                 if (room.type == RoomType.CHEST) showBanner("SALA DE ARSENAL ENCONTRADA")
-                if (room.type == RoomType.TERMINAL) showBanner("TERMINAL DE DADOS ENCONTRADO")
+                if (room.type == RoomType.TERMINAL) showBanner("TERMINAL DE PASSIVAS ENCONTRADO")
             }
 
             if (!room.isCleared && !room.isLocked) {
@@ -490,59 +443,40 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun updateUILayoutRects() {
-        // Hub (O Abrigo)
-        heroCardRects.clear()
-        val hW = (screenW - 140f) / 3f
-        val hH = screenH * 0.44f
-        val hTop = screenH * 0.17f
-        for (i in 0 until 3) {
-            val l = 40f + i * (hW + 30f)
-            heroCardRects.add(RectF(l, hTop, l + hW, hTop + hH))
-        }
+        // HUD superior
+        pauseBtnRect.set(410f, 18f, 505f, 64f)
+        deckHudBtnRect.set(410f, 74f, 540f, 120f)
 
-        val upgTop = hTop + hH + 22f
-        val upgH = 74f
-        val upgW = (screenW - 140f) / 3f
-        upgradeHpRect.set(40f, upgTop, 40f + upgW, upgTop + upgH)
-        upgradeShieldRect.set(70f + upgW, upgTop, 70f + upgW * 2f, upgTop + upgH)
-        upgradeEnergyRect.set(100f + upgW * 2f, upgTop, 100f + upgW * 3f, upgTop + upgH)
+        // Modal da Oficina na Base
+        val wW = (screenW - 260f) / 3f
+        val wTop = screenH * 0.34f
+        val wH = 140f
+        upgHpRect.set(100f, wTop, 100f + wW, wTop + wH)
+        upgShieldRect.set(130f + wW, wTop, 130f + wW * 2f, wTop + wH)
+        upgEnergyRect.set(160f + wW * 2f, wTop, 160f + wW * 3f, wTop + wH)
+        closeWorkbenchRect.set(screenW / 2f - 170f, wTop + wH + 40f, screenW / 2f + 170f, wTop + wH + 102f)
 
-        enterZoneBtnRect.set(screenW / 2f - 230f, screenH - 92f, screenW / 2f + 230f, screenH - 22f)
-        hubSoundBtnRect.set(screenW - 410f, 22f, screenW - 270f, 68f)
-
-        // Botão Pausa em partida
-        pauseBtnRect.set(420f, 18f, 515f, 66f)
+        // Modal de Pausa
         resumeBtnRect.set(screenW / 2f - 210f, screenH * 0.44f, screenW / 2f + 210f, screenH * 0.44f + 66f)
         pauseSoundBtnRect.set(screenW / 2f - 210f, screenH * 0.57f, screenW / 2f + 210f, screenH * 0.57f + 66f)
         abandonBtnRect.set(screenW / 2f - 210f, screenH * 0.70f, screenW / 2f + 210f, screenH * 0.70f + 66f)
 
-        // Mão de cartas
-        handCardRects.clear()
-        val slots = if (::player.isInitialized) player.hero.handSize else 3
-        val cardW = if (slots == 4) 142f else 166f
-        val cardH = 92f
-        val gap = 10f
-        val totalW = cardW * slots + gap * (slots - 1)
-        val startX = (screenW - totalW) / 2f - 55f
-        val topY = screenH - cardH - 16f
-        for (i in 0 until slots) {
-            val left = startX + i * (cardW + gap)
-            handCardRects.add(RectF(left, topY, left + cardW, topY + cardH))
-        }
+        // Modal do Deck de Passivas
+        closeDeckModalRect.set(screenW / 2f - 180f, screenH - 88f, screenW / 2f + 180f, screenH - 24f)
 
-        // Draft
+        // Draft de Cartas Passivas
         draftOptionRects.clear()
-        val dW = 280f
-        val dH = 230f
+        val dW = 290f
+        val dH = 240f
         val dGap = 28f
         val dTotal = dW * 3 + dGap * 2
         val dStartX = (screenW - dTotal) / 2f
-        val dTop = screenH * 0.32f
+        val dTop = screenH * 0.30f
         for (i in 0 until 3) {
             val l = dStartX + i * (dW + dGap)
             draftOptionRects.add(RectF(l, dTop, l + dW, dTop + dH))
         }
-        skipDraftRect.set(screenW / 2f - 190f, dTop + dH + 28f, screenW / 2f + 190f, dTop + dH + 84f)
+        skipDraftRect.set(screenW / 2f - 195f, dTop + dH + 26f, screenW / 2f + 195f, dTop + dH + 82f)
 
         backToHubRect.set(screenW / 2f - 220f, screenH * 0.64f, screenW / 2f + 220f, screenH * 0.64f + 72f)
     }
@@ -579,10 +513,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun update(dt: Float) {
-        if (screenState == GameScreenState.SHELTER_HUB || isPaused) return
+        if (isPaused || isWorkbenchOpen || isDeckModalOpen) return
 
         if (shakeTimer > 0f) shakeTimer = max(0f, shakeTimer - dt)
         if (bannerTimer > 0f) bannerTimer = max(0f, bannerTimer - dt)
+        if (dummyHitFlash > 0f) dummyHitFlash = max(0f, dummyHitFlash - dt)
 
         updateParticles(dt)
         updateFloatingTexts(dt)
@@ -592,11 +527,21 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (isGameOver || isDrafting) return
 
         updatePlayer(dt)
-        checkRoomTriggers()
-        updateInteractables(dt)
         updateTurrets(dt)
         updateStasisFields(dt)
         updateMines(dt)
+        updateEnergyOrbs(dt)
+
+        if (location == GameLocation.SHELTER_BASE) {
+            updateBaseProximity()
+            updateBulletsInBase(dt)
+            camX += (player.x - camX) * min(1f, dt * 8.5f)
+            camY += (player.y - camY) * min(1f, dt * 8.5f)
+            return
+        }
+
+        checkRoomTriggers()
+        updateInteractables(dt)
         updateEnemies(dt)
         updateBullets(dt)
 
@@ -608,7 +553,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             combatRoom.isLocked = false
             combatRoom.isCleared = true
             activeCombatRoom = null
-            player.shield = min(player.maxShield, player.shield + 1.5f)
+            player.shield = min(player.maxShield, player.shield + 2f)
 
             val roomBonus = 10 + floorNum * 4
             runScrapEarned += roomBonus
@@ -626,13 +571,111 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
+    private fun updateBaseProximity() {
+        var best: BaseSpot? = null
+        var bestDist = 115f
+        for (spot in baseSpots) {
+            val d = hypot(player.x - spot.x, player.y - spot.y)
+            if (d < bestDist) {
+                bestDist = d
+                best = spot
+            }
+        }
+        nearestBaseSpot = best
+
+        // Se entrar bem no centro do Portal da Base, inicia a expedicao automaticamente!
+        val portal = baseSpots.firstOrNull { it.type == BaseSpotType.DUNGEON_PORTAL }
+        if (portal != null && hypot(player.x - portal.x, player.y - portal.y) < 58f) {
+            SoundEngine.play(SfxType.PICKUP)
+            startDungeonRun()
+        }
+    }
+
+    private fun interactWithBaseSpot(spot: BaseSpot) {
+        when (spot.type) {
+            BaseSpotType.HERO_NPC -> {
+                val spec = spot.heroSpec ?: return
+                if (metaSave.isHeroUnlocked(spec.id)) {
+                    if (metaSave.selectedHeroId != spec.id) {
+                        metaSave.selectedHeroId = spec.id
+                        SoundEngine.play(SfxType.CARD_PLAY)
+                        val px = player.x
+                        val py = player.y
+                        player = buildPlayerFromHero(spec, px, py)
+                        floatingTexts.add(FloatingText(player.x, player.y - 54f, "EQUIPADO: ${spec.name}", spec.accentColor))
+                    }
+                } else {
+                    if (metaSave.unlockHero(spec)) {
+                        metaSave.selectedHeroId = spec.id
+                        SoundEngine.play(SfxType.PICKUP)
+                        val px = player.x
+                        val py = player.y
+                        player = buildPlayerFromHero(spec, px, py)
+                        floatingTexts.add(FloatingText(player.x, player.y - 54f, "DESBLOQUEADO: ${spec.name}!", spec.accentColor))
+                    } else {
+                        floatingTexts.add(FloatingText(spot.x, spot.y - 54f, "PRECISA DE ${spec.unlockCost} SUCATA", 0xFFEF5350.toInt()))
+                    }
+                }
+            }
+            BaseSpotType.WORKBENCH -> {
+                SoundEngine.play(SfxType.CARD_PLAY)
+                isWorkbenchOpen = true
+                isFiring = false
+                firePointerId = -1
+                movePointerId = -1
+                inputDirX = 0f
+                inputDirY = 0f
+            }
+            BaseSpotType.BASE_CHEST -> {
+                if (!baseChestOpened) {
+                    baseChestOpened = true
+                    SoundEngine.play(SfxType.PICKUP)
+                    val owned = player.weapons.map { it.name }.toSet()
+                    val w = WeaponCatalog.randomChestWeapon(owned)
+                    player.weapons[player.currentWeaponIndex] = w
+                    spawnParticles(spot.x, spot.y, 18, w.color, 230f)
+                    floatingTexts.add(FloatingText(player.x, player.y - 52f, "BAÚ DA BASE: ${w.name}", w.color))
+                }
+            }
+            BaseSpotType.DUNGEON_PORTAL -> {
+                SoundEngine.play(SfxType.PICKUP)
+                startDungeonRun()
+            }
+        }
+    }
+
+    private fun updateBulletsInBase(dt: Float) {
+        val iter = bullets.iterator()
+        while (iter.hasNext()) {
+            val b = iter.next()
+            b.x += b.vx * dt
+            b.y += b.vy * dt
+            b.life -= dt
+
+            // Acerta o Boneco de Treino da Base para testar armas e passivas!
+            if (b.fromPlayer && hypot(b.x - dummyPosX, b.y - dummyPosY) < b.radius + 32f) {
+                dummyHitFlash = 0.12f
+                val critTag = if (b.isCrit) " CRÍTICO!" else ""
+                floatingTexts.add(FloatingText(dummyPosX, dummyPosY - 42f, "-${b.damage}$critTag", b.color))
+                spawnParticles(b.x, b.y, 6, b.color, 180f)
+                iter.remove()
+                continue
+            }
+
+            if (b.life <= 0f || !baseRect.contains(b.x, b.y)) {
+                spawnParticles(b.x, b.y, 4, b.color, 120f)
+                iter.remove()
+            }
+        }
+    }
+
     private fun updateTurrets(dt: Float) {
         val iter = turrets.iterator()
         while (iter.hasNext()) {
             val t = iter.next()
             t.life -= dt
             if (t.life <= 0f) {
-                spawnParticles(t.x, t.y, 10, 0xFF26A69A.toInt(), 160f)
+                spawnParticles(t.x, t.y, 10, 0xFF10B981.toInt(), 160f)
                 iter.remove()
                 continue
             }
@@ -678,6 +721,40 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
+    private fun updateEnergyOrbs(dt: Float) {
+        val magnetLv = player.passiveLevel(PassiveCardId.SCRAP_MAGNET)
+        val pullRadius = 155f + magnetLv * 110f
+
+        val iter = energyOrbs.iterator()
+        while (iter.hasNext()) {
+            val orb = iter.next()
+            orb.life -= dt
+            if (orb.life <= 0f) {
+                iter.remove()
+                continue
+            }
+            val dx = player.x - orb.x
+            val dy = player.y - orb.y
+            val dist = hypot(dx, dy)
+            if (dist < pullRadius && dist > 1f) {
+                val pullSpeed = 520f + magnetLv * 120f
+                orb.vx = (dx / dist) * pullSpeed
+                orb.vy = (dy / dist) * pullSpeed
+            } else {
+                orb.vx *= 0.88f
+                orb.vy *= 0.88f
+            }
+            orb.x += orb.vx * dt
+            orb.y += orb.vy * dt
+
+            if (dist < player.radius + 20f) {
+                player.energy = min(player.maxEnergy, player.energy + orb.amount)
+                floatingTexts.add(FloatingText(player.x, player.y - 36f, "+${orb.amount} EN", 0xFF29B6F6.toInt()))
+                iter.remove()
+            }
+        }
+    }
+
     private fun updateInteractables(dt: Float) {
         for (chest in chests) {
             chest.bobPhase += dt * 4f
@@ -699,11 +776,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             term.pulsePhase += dt * 4f
             if (!term.isUsed && hypot(player.x - term.x, player.y - term.y) < player.radius + 44f) {
                 term.isUsed = true
-                SoundEngine.play(SfxType.CARD_PLAY)
-                isFiring = false
-                firePointerId = -1
-                draftOptions = CardCatalog.rollDraftOptions(3)
-                isDrafting = true
+                openPassiveDraft(advanceFloorAfter = false)
             }
         }
 
@@ -711,29 +784,52 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (portal != null) {
             portal.pulsePhase += dt * 5f
             if (hypot(player.x - portal.x, player.y - portal.y) < player.radius + 42f) {
-                SoundEngine.play(SfxType.PICKUP)
-                floorNum++
-                metaSave.bestFloor = floorNum
-                player.hp = min(player.maxHp, player.hp + 1)
-                player.shield = player.maxShield
-                loadFloor(floorNum)
+                // Igual Soul Knight: ao entrar no portal de fim de andar, escolhe 1 carta passiva antes de descer!
+                openPassiveDraft(advanceFloorAfter = true)
             }
         }
     }
 
-    private fun finishDraftWithCard(selected: DeckCard?) {
+    private fun openPassiveDraft(advanceFloorAfter: Boolean) {
+        val options = PassiveCardCatalog.rollDraftOptions(player.passiveDeck, 3)
+        if (options.isEmpty()) {
+            if (advanceFloorAfter) advanceToNextFloor()
+            return
+        }
+        SoundEngine.play(SfxType.CARD_PLAY)
+        isFiring = false
+        firePointerId = -1
+        movePointerId = -1
+        inputDirX = 0f
+        inputDirY = 0f
+        draftAdvanceFloorAfter = advanceFloorAfter
+        draftOptions = options
+        isDrafting = true
+    }
+
+    private fun finishPassiveDraft(selected: PassiveCard?) {
         SoundEngine.play(SfxType.CARD_PLAY)
         if (selected != null) {
-            fullDeck.add(selected)
-            discardPile.add(selected)
-            refillHand()
-            floatingTexts.add(FloatingText(player.x, player.y - 50f, "+1 ${selected.name}", selected.category.accentColor))
+            grantPassiveCard(player, selected.id)
         } else {
             player.hp = min(player.maxHp, player.hp + 1)
             player.shield = player.maxShield
             floatingTexts.add(FloatingText(player.x, player.y - 50f, "+1 HP & ESCUDO CHEIO", 0xFF66BB6A.toInt()))
         }
         isDrafting = false
+        if (draftAdvanceFloorAfter) {
+            draftAdvanceFloorAfter = false
+            advanceToNextFloor()
+        }
+    }
+
+    private fun advanceToNextFloor() {
+        SoundEngine.play(SfxType.PICKUP)
+        floorNum++
+        metaSave.bestFloor = floorNum
+        player.hp = min(player.maxHp, player.hp + 1)
+        player.shield = player.maxShield
+        loadFloor(floorNum)
     }
 
     private fun updatePlayer(dt: Float) {
@@ -742,47 +838,85 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (player.skillCooldown > 0f) player.skillCooldown = max(0f, player.skillCooldown - dt)
         if (player.attackCooldown > 0f) player.attackCooldown = max(0f, player.attackCooldown - dt)
         if (player.slashAnimTimer > 0f) player.slashAnimTimer = max(0f, player.slashAnimTimer - dt)
-        if (player.overclockTimer > 0f) player.overclockTimer = max(0f, player.overclockTimer - dt)
-        if (player.berserkTimer > 0f) player.berserkTimer = max(0f, player.berserkTimer - dt)
-        if (player.mirrorShieldTimer > 0f) player.mirrorShieldTimer = max(0f, player.mirrorShieldTimer - dt)
-        if (player.scrapMagnetTimer > 0f) player.scrapMagnetTimer = max(0f, player.scrapMagnetTimer - dt)
-        if (player.siphonTimer > 0f) player.siphonTimer = max(0f, player.siphonTimer - dt)
 
-        player.energy = min(player.maxEnergy, player.energy + 7.5f * dt)
+        // Regeneração leve de Energia para nunca travar o jogador
+        player.energy = min(player.maxEnergy, player.energy + 3.0f * dt)
 
-        if (player.orbitalShields > 0) {
-            player.orbitalAngle += 3.6f * dt
+        // Passiva Placas Orbitais: regenera escudos orbitais periodicamente
+        val mirrorLv = player.passiveLevel(PassiveCardId.MIRROR_SHIELD)
+        if (mirrorLv > 0) {
+            player.orbitalAngle += 3.5f * dt
+            if (player.orbitalShields < mirrorLv) {
+                player.orbitalRegenTimer -= dt
+                if (player.orbitalRegenTimer <= 0f) {
+                    player.orbitalShields++
+                    player.orbitalRegenTimer = 6.5f
+                }
+            }
         }
 
+        // Passiva Dispensador de Minas em combate
+        val mineLv = player.passiveLevel(PassiveCardId.PROXIMITY_LAYER)
+        if (mineLv > 0 && enemies.isNotEmpty()) {
+            player.autoMineTimer -= dt
+            if (player.autoMineTimer <= 0f) {
+                player.autoMineTimer = max(2.2f, 5.2f - mineLv * 0.9f)
+                mines.add(ProximityMine(player.x, player.y))
+            }
+        }
+
+        // Regeneração de escudo
+        val reactorLv = player.passiveLevel(PassiveCardId.ENERGY_REACTOR)
+        val shieldRegenRate = 1.4f * (1f + reactorLv * 0.45f)
         if (player.shieldRegenDelay > 0f) {
             player.shieldRegenDelay = max(0f, player.shieldRegenDelay - dt)
         } else if (player.shield < player.maxShield) {
-            player.shield = min(player.maxShield, player.shield + 1.4f * dt)
+            player.shield = min(player.maxShield, player.shield + shieldRegenRate * dt)
         }
 
-        val speedMult = if (player.overclockTimer > 0f) 1.28f else 1.0f
+        // Movimentação & animação de caminhada
+        val moving = hypot(inputDirX, inputDirY) > 0.1f
+        if (moving) {
+            player.walkAnimTimer += dt * 10f
+        } else {
+            player.walkAnimTimer = 0f
+        }
 
         if (player.dashTimer > 0f) {
             player.dashTimer = max(0f, player.dashTimer - dt)
             val dashSpeed = 980f
             player.x += player.dashDirX * dashSpeed * dt
             player.y += player.dashDirY * dashSpeed * dt
-            spawnParticles(player.x, player.y, 1, player.hero.visorColor, 90f)
+            spawnParticles(player.x, player.y, 1, player.hero.accentColor, 90f)
         } else {
-            val moveSpeed = 365f * speedMult
+            val moveSpeed = 365f
             player.x += inputDirX * moveSpeed * dt
             player.y += inputDirY * moveSpeed * dt
         }
 
-        val resolved = constrainEntityToDungeon(player.x, player.y, player.radius)
-        player.x = resolved.first
-        player.y = resolved.second
+        if (location == GameLocation.SHELTER_BASE) {
+            player.x = player.x.coerceIn(baseRect.left + player.radius + 16f, baseRect.right - player.radius - 16f)
+            player.y = player.y.coerceIn(baseRect.top + player.radius + 16f, baseRect.bottom - player.radius - 16f)
+        } else {
+            val resolved = constrainEntityToDungeon(player.x, player.y, player.radius)
+            player.x = resolved.first
+            player.y = resolved.second
+        }
 
-        val target = findNearestEnemy(player.x, player.y, 940f)
-        if (target != null) {
-            player.aimAngle = atan2(target.y - player.y, target.x - player.x)
-        } else if (hypot(inputDirX, inputDirY) > 0.1f) {
-            player.aimAngle = atan2(inputDirY, inputDirX)
+        // Mira assistida
+        if (location == GameLocation.SHELTER_BASE) {
+            if (hypot(player.x - dummyPosX, player.y - dummyPosY) < 420f) {
+                player.aimAngle = atan2(dummyPosY - player.y, dummyPosX - player.x)
+            } else if (moving) {
+                player.aimAngle = atan2(inputDirY, inputDirX)
+            }
+        } else {
+            val target = findNearestEnemy(player.x, player.y, 940f)
+            if (target != null) {
+                player.aimAngle = atan2(target.y - player.y, target.x - player.x)
+            } else if (moving) {
+                player.aimAngle = atan2(inputDirY, inputDirX)
+            }
         }
 
         if (isFiring && player.attackCooldown <= 0f) {
@@ -855,26 +989,42 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun performAttack() {
         val weapon = player.currentWeapon
-        val fireRateMult = if (player.overclockTimer > 0f) 0.56f else 1.0f
+
+        // Verifica custo de energia (na Base o treino é grátis!)
+        if (location == GameLocation.DUNGEON_RUN && weapon.energyCost > 0) {
+            if (player.energy < weapon.energyCost) {
+                floatingTexts.add(FloatingText(player.x, player.y - 45f, "SEM ENERGIA! TROQUE DE ARMA", 0xFFFF5252.toInt()))
+                player.attackCooldown = 0.25f
+                return
+            }
+            player.energy -= weapon.energyCost
+        }
+
+        // Bônus das Cartas Passivas no Deck
+        val rapidLv = player.passiveLevel(PassiveCardId.RAPID_TRIGGER)
+        val fireRateMult = 1f / (1f + rapidLv * 0.18f)
         player.attackCooldown = weapon.cooldown * fireRateMult
 
-        val useIncendiary = player.incendiaryCharges > 0 || weapon.type == WeaponType.FLAMETHROWER
-        val useCryo = player.cryoCharges > 0
-        val useShrapnel = player.shrapnelCharges > 0
-        val useTriple = player.tripleShotCharges > 0
-        val usePiercing = player.piercingCharges > 0
+        val fireLv = player.passiveLevel(PassiveCardId.INCENDIARY_AMMO)
+        val cryoLv = player.passiveLevel(PassiveCardId.CRYO_AMMO)
+        val shrapnelLv = player.passiveLevel(PassiveCardId.SHRAPNEL_ROUNDS)
+        val splitLv = player.passiveLevel(PassiveCardId.SPLIT_BARREL)
+        val pierceLv = player.passiveLevel(PassiveCardId.PIERCING_ROUNDS)
+        val arcLv = player.passiveLevel(PassiveCardId.ARC_CONDUCTOR)
+        val critLv = player.passiveLevel(PassiveCardId.LETHAL_CRIT)
+        val sonicLv = player.passiveLevel(PassiveCardId.SONIC_BLADE)
 
-        if (player.incendiaryCharges > 0) player.incendiaryCharges--
-        if (useCryo) player.cryoCharges--
-        if (useShrapnel) player.shrapnelCharges--
-        if (useTriple) player.tripleShotCharges--
-        if (usePiercing) player.piercingCharges--
+        val applyFire = weapon.type == WeaponType.FLAMETHROWER || (fireLv > 0 && Random.nextFloat() < (0.35f + fireLv * 0.2f))
+        val applyCryo = cryoLv > 0 && Random.nextFloat() < (0.30f + cryoLv * 0.2f)
+        val applyShrapnel = shrapnelLv > 0
+        val applyArc = weapon.type == WeaponType.ARC_CANNON || (arcLv > 0 && Random.nextFloat() < (0.30f + arcLv * 0.22f))
+        val isCrit = critLv > 0 && Random.nextFloat() < (critLv * 0.18f)
+        val dmgMult = if (isCrit) 2.0f else 1.0f
 
         val bulletColor = when {
-            useCryo -> 0xFF80DEEA.toInt()
-            player.incendiaryCharges > 0 -> 0xFFFF5722.toInt()
-            useShrapnel -> 0xFFFFCA28.toInt()
-            usePiercing -> 0xFF00E5FF.toInt()
+            isCrit -> 0xFFFFEA00.toInt()
+            applyCryo -> 0xFF80DEEA.toInt()
+            applyFire -> 0xFFFF5722.toInt()
             else -> weapon.color
         }
 
@@ -887,17 +1037,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 }
                 SoundEngine.play(sfx)
 
-                val angles = if (useTriple) {
-                    listOf(player.aimAngle - 0.18f, player.aimAngle, player.aimAngle + 0.18f)
-                } else {
-                    val jitter = if (weapon.type == WeaponType.DRUM_SMG) (Random.nextFloat() - 0.5f) * 0.14f else 0f
-                    listOf(player.aimAngle + jitter)
-                }
+                val extraShots = splitLv
+                val totalShots = 1 + extraShots
+                val spreadStep = 0.13f
+                val startAngle = player.aimAngle - spreadStep * (totalShots - 1) / 2f
+
                 val basePierce = when (weapon.type) {
                     WeaponType.RAILGUN -> 6
                     WeaponType.PLASMA_RIFLE -> 2
                     else -> 0
-                } + (if (usePiercing) 3 else 0)
+                } + pierceLv
 
                 val bRadius = when (weapon.type) {
                     WeaponType.RAILGUN -> 14f
@@ -905,63 +1054,66 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     else -> 8f
                 }
 
-                for (ang in angles) {
-                    val muzzleDist = player.radius + 16f
-                    val bx = player.x + cos(ang) * muzzleDist
-                    val by = player.y + sin(ang) * muzzleDist
+                for (s in 0 until totalShots) {
+                    val jitter = if (weapon.type == WeaponType.DRUM_SMG) (Random.nextFloat() - 0.5f) * 0.12f else 0f
+                    val ang = startAngle + s * spreadStep + jitter
+                    val muzzleDist = player.radius + 18f
                     bullets.add(
                         Bullet(
-                            x = bx, y = by,
+                            x = player.x + cos(ang) * muzzleDist,
+                            y = player.y + sin(ang) * muzzleDist,
                             vx = cos(ang) * weapon.bulletSpeed,
                             vy = sin(ang) * weapon.bulletSpeed,
                             radius = bRadius,
-                            damage = weapon.damage,
+                            damage = (weapon.damage * dmgMult).toInt(),
                             fromPlayer = true,
                             color = bulletColor,
-                            isIncendiary = useIncendiary,
-                            isCryo = useCryo,
-                            isShrapnel = useShrapnel,
-                            isArcChain = (weapon.type == WeaponType.ARC_CANNON),
+                            isIncendiary = applyFire,
+                            isCryo = applyCryo,
+                            isShrapnel = applyShrapnel,
+                            isArcChain = applyArc,
+                            isCrit = isCrit,
                             pierceRemaining = basePierce
                         )
                     )
                 }
                 spawnParticles(
-                    player.x + cos(player.aimAngle) * (player.radius + 16f),
-                    player.y + sin(player.aimAngle) * (player.radius + 16f),
+                    player.x + cos(player.aimAngle) * (player.radius + 18f),
+                    player.y + sin(player.aimAngle) * (player.radius + 18f),
                     if (weapon.type == WeaponType.RAILGUN) 10 else 4,
                     bulletColor,
                     180f
                 )
-                triggerShake(if (weapon.type == WeaponType.RAILGUN) 0.14f else 0.05f, if (weapon.type == WeaponType.RAILGUN) 11f else 5f)
+                triggerShake(if (weapon.type == WeaponType.RAILGUN) 0.14f else 0.04f, if (weapon.type == WeaponType.RAILGUN) 11f else 4f)
             }
 
             WeaponType.SHOTGUN, WeaponType.FLAMETHROWER -> {
                 val isFlame = weapon.type == WeaponType.FLAMETHROWER
                 SoundEngine.play(if (isFlame) SfxType.MELEE_SLASH else SfxType.SHOOT_SHOTGUN)
-                val pellets = if (isFlame) (if (useTriple) 4 else 2) else (if (useTriple) 8 else 5)
-                val spread = if (isFlame) 0.32f else 0.42f
-                val basePierce = (if (isFlame) 2 else 0) + (if (usePiercing) 2 else 0)
+                val pellets = (if (isFlame) 2 else 5) + splitLv * 2
+                val spread = if (isFlame) 0.34f else 0.44f
+                val basePierce = (if (isFlame) 2 else 0) + pierceLv
                 val lifeTime = if (isFlame) 0.45f else 0.55f
 
                 for (i in 0 until pellets) {
                     val offset = -spread / 2f + (spread * i / max(1, pellets - 1)) + (Random.nextFloat() - 0.5f) * 0.08f
                     val ang = player.aimAngle + offset
-                    val bx = player.x + cos(ang) * (player.radius + 16f)
-                    val by = player.y + sin(ang) * (player.radius + 16f)
                     bullets.add(
                         Bullet(
-                            x = bx, y = by,
+                            x = player.x + cos(ang) * (player.radius + 18f),
+                            y = player.y + sin(ang) * (player.radius + 18f),
                             vx = cos(ang) * weapon.bulletSpeed * (0.9f + Random.nextFloat() * 0.2f),
                             vy = sin(ang) * weapon.bulletSpeed * (0.9f + Random.nextFloat() * 0.2f),
                             radius = if (isFlame) 11f else 7f,
-                            damage = weapon.damage,
+                            damage = (weapon.damage * dmgMult).toInt(),
                             fromPlayer = true,
                             color = bulletColor,
                             life = lifeTime,
-                            isIncendiary = useIncendiary,
-                            isCryo = useCryo,
-                            isShrapnel = useShrapnel,
+                            isIncendiary = applyFire,
+                            isCryo = applyCryo,
+                            isShrapnel = applyShrapnel,
+                            isArcChain = applyArc,
+                            isCrit = isCrit,
                             pierceRemaining = basePierce
                         )
                     )
@@ -988,27 +1140,28 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     )
                 }
 
-                if (player.sonicSlashCharges > 0) {
-                    player.sonicSlashCharges--
+                // Passiva Lâmina Sônica dispara ondas cortantes
+                if (sonicLv > 0) {
                     bullets.add(
                         Bullet(
                             x = player.x + cos(player.aimAngle) * 40f,
                             y = player.y + sin(player.aimAngle) * 40f,
                             vx = cos(player.aimAngle) * 950f,
                             vy = sin(player.aimAngle) * 950f,
-                            radius = 22f,
-                            damage = weapon.damage,
+                            radius = 18f + sonicLv * 4f,
+                            damage = (weapon.damage * (0.55f + sonicLv * 0.2f)).toInt(),
                             fromPlayer = true,
                             color = 0xFF29B6F6.toInt(),
-                            life = 0.85f,
-                            isIncendiary = useIncendiary,
-                            isCryo = useCryo,
-                            pierceRemaining = 4,
+                            life = 0.75f,
+                            isIncendiary = applyFire,
+                            isCryo = applyCryo,
+                            pierceRemaining = 2 + sonicLv,
                             isSonicWave = true
                         )
                     )
                 }
 
+                // Corta ou reflete projéteis inimigos
                 val bulletIter = bullets.iterator()
                 var deflectedAny = false
                 while (bulletIter.hasNext()) {
@@ -1019,13 +1172,33 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         if (dist <= weapon.range + b.radius && abs(angleDiff) <= 1.3f) {
                             deflectedAny = true
                             spawnParticles(b.x, b.y, 7, 0xFF4DD0E1.toInt(), 240f)
-                            floatingTexts.add(FloatingText(b.x, b.y - 12f, "BLOQUEADO!", 0xFF4DD0E1.toInt()))
-                            player.energy = min(player.maxEnergy, player.energy + 4f)
-                            bulletIter.remove()
+                            if (sonicLv >= 2) {
+                                b.fromPlayer = true
+                                b.vx = -b.vx * 1.5f
+                                b.vy = -b.vy * 1.5f
+                                b.damage = 24
+                                b.color = 0xFF00E5FF.toInt()
+                                floatingTexts.add(FloatingText(b.x, b.y - 12f, "REFLETIDO!", 0xFF00E5FF.toInt()))
+                            } else {
+                                floatingTexts.add(FloatingText(b.x, b.y - 12f, "BLOQUEADO!", 0xFF4DD0E1.toInt()))
+                                bulletIter.remove()
+                            }
                         }
                     }
                 }
                 if (deflectedAny) SoundEngine.play(SfxType.DEFLECT)
+
+                // Acerto no Boneco de Treino da Base
+                if (location == GameLocation.SHELTER_BASE) {
+                    val dist = hypot(dummyPosX - player.x, dummyPosY - player.y)
+                    val angleDiff = normalizeAngle(atan2(dummyPosY - player.y, dummyPosX - player.x) - player.aimAngle)
+                    if (dist <= weapon.range + 32f && abs(angleDiff) <= 1.3f) {
+                        dummyHitFlash = 0.14f
+                        val dmg = (weapon.damage * dmgMult).toInt()
+                        floatingTexts.add(FloatingText(dummyPosX, dummyPosY - 42f, "-$dmg", weapon.color))
+                    }
+                    return
+                }
 
                 val enemyIter = enemies.iterator()
                 while (enemyIter.hasNext()) {
@@ -1033,10 +1206,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     val dist = hypot(e.x - player.x, e.y - player.y)
                     val angleDiff = normalizeAngle(atan2(e.y - player.y, e.x - player.x) - player.aimAngle)
                     if (dist <= weapon.range + e.radius && abs(angleDiff) <= 1.3f) {
-                        if (useIncendiary) e.burnTimer = 3.5f
-                        if (useCryo) e.chillTimer = 3.5f
+                        if (applyFire) e.burnTimer = 3.5f
+                        if (applyCryo) e.chillTimer = 3.5f
                         if (isHammer && e.kind != EnemyKind.BOSS_REACTOR) e.stunTimer = max(e.stunTimer, 1.1f)
-                        damageEnemy(e, weapon.damage, enemyIter)
+                        damageEnemy(e, (weapon.damage * dmgMult).toInt(), enemyIter)
                         if (e.kind != EnemyKind.BOSS_REACTOR) {
                             val kb = if (isHammer) 65f else 34f
                             e.x += cos(player.aimAngle) * kb
@@ -1063,7 +1236,29 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             player.dashDirX = cos(player.aimAngle)
             player.dashDirY = sin(player.aimAngle)
         }
-        spawnParticles(player.x, player.y, 10, player.hero.visorColor, 220f)
+        spawnParticles(player.x, player.y, 10, player.hero.accentColor, 220f)
+
+        // Passiva Propulsor de Choque: Dash solta onda de choque e limpa balas
+        val dashNovaLv = player.passiveLevel(PassiveCardId.DASH_NOVA)
+        if (dashNovaLv > 0) {
+            val r = 160f + dashNovaLv * 45f
+            shockwaves.add(ShockwaveRing(player.x, player.y, 20f, r, 0xFF29B6F6.toInt()))
+            val bIter = bullets.iterator()
+            while (bIter.hasNext()) {
+                val b = bIter.next()
+                if (!b.fromPlayer && hypot(b.x - player.x, b.y - player.y) <= r) {
+                    bIter.remove()
+                }
+            }
+            val eIter = enemies.iterator()
+            while (eIter.hasNext()) {
+                val e = eIter.next()
+                if (hypot(e.x - player.x, e.y - player.y) <= r) {
+                    e.stunTimer = max(e.stunTimer, 1.2f)
+                    damageEnemy(e, 14 * dashNovaLv, eIter, 0xFF29B6F6.toInt())
+                }
+            }
+        }
     }
 
     private fun switchWeapon() {
@@ -1103,7 +1298,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     val e = eIter.next()
                     if (hypot(e.x - m.x, e.y - m.y) <= blastRadius) {
                         e.burnTimer = 3.0f
-                        damageEnemy(e, 50, eIter, 0xFFFF5722.toInt())
+                        damageEnemy(e, 52, eIter, 0xFFFF5722.toInt())
                     }
                 }
                 mIter.remove()
@@ -1124,8 +1319,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 e.burnTickTimer -= dt
                 if (e.burnTickTimer <= 0f) {
                     e.burnTickTimer = 0.55f
+                    val fireBonus = 6 + player.passiveLevel(PassiveCardId.INCENDIARY_AMMO) * 3
                     spawnParticles(e.x, e.y - 10f, 3, 0xFFFF5722.toInt(), 90f)
-                    damageEnemy(e, 6, iter, 0xFFFF7043.toInt())
+                    damageEnemy(e, fireBonus, iter, 0xFFFF7043.toInt())
                     if (e.hp <= 0) continue
                 }
             }
@@ -1135,7 +1331,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 continue
             }
 
-            val chillScale = if (e.chillTimer > 0f) 0.52f else 1.0f
+            val chillScale = if (e.chillTimer > 0f) 0.50f else 1.0f
             val dx = player.x - e.x
             val dy = player.y - e.y
             val dist = max(1f, hypot(dx, dy))
@@ -1279,6 +1475,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun updateBullets(dt: Float) {
         val newlySpawned = mutableListOf<Bullet>()
+        val shrapnelLv = player.passiveLevel(PassiveCardId.SHRAPNEL_ROUNDS)
+        val arcLv = player.passiveLevel(PassiveCardId.ARC_CONDUCTOR)
+
         val iter = bullets.iterator()
         while (iter.hasNext()) {
             val b = iter.next()
@@ -1311,12 +1510,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         b.hitEnemies.add(e)
                         if (b.isIncendiary) e.burnTimer = 3.5f
                         if (b.isCryo) e.chillTimer = 3.5f
-                        damageEnemy(e, b.damage, enemyIter)
+                        damageEnemy(e, b.damage, enemyIter, if (b.isCrit) 0xFFFFEA00.toInt() else 0xFFFFEE58.toInt())
                         spawnParticles(b.x, b.y, 6, b.color, 200f)
 
                         if (b.isArcChain) {
                             var chainTarget: Enemy? = null
-                            var bestChainDist = 260f
+                            var bestChainDist = 260f + arcLv * 45f
                             for (other in enemies) {
                                 if (other === e || other in b.hitEnemies) continue
                                 val d = hypot(other.x - e.x, other.y - e.y)
@@ -1328,7 +1527,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                             if (chainTarget != null) {
                                 lightningArcs.add(LightningArc(e.x, e.y, chainTarget.x, chainTarget.y))
                                 spawnParticles(chainTarget.x, chainTarget.y, 8, 0xFF00E5FF.toInt(), 210f)
-                                val arcDmg = max(8, (b.damage * 0.7f).toInt())
+                                val arcDmg = max(8, (b.damage * (0.65f + arcLv * 0.15f)).toInt())
                                 chainTarget.hp -= arcDmg
                                 chainTarget.hitFlash = 0.1f
                                 floatingTexts.add(
@@ -1339,8 +1538,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
                         if (b.isShrapnel) {
                             val baseAng = atan2(b.vy, b.vx)
-                            for (fragOff in listOf(-0.55f, 0f, 0.55f)) {
-                                val fa = baseAng + fragOff + PI.toFloat() * 0.12f
+                            val fragCount = 1 + shrapnelLv
+                            for (f in 0 until fragCount) {
+                                val fa = baseAng + (Random.nextFloat() - 0.5f) * 1.4f
                                 newlySpawned.add(
                                     Bullet(
                                         x = b.x, y = b.y,
@@ -1367,20 +1567,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 }
                 if (removeBullet) iter.remove()
             } else {
-                // Carta Escudo Espelho: reflete projéteis inimigos de volta!
-                if (player.mirrorShieldTimer > 0f && hypot(b.x - player.x, b.y - player.y) < b.radius + player.radius + 18f) {
-                    SoundEngine.play(SfxType.DEFLECT)
-                    b.fromPlayer = true
-                    b.vx = -b.vx * 1.6f
-                    b.vy = -b.vy * 1.6f
-                    b.damage = 28
-                    b.color = 0xFF00E5FF.toInt()
-                    b.life = 1.6f
-                    spawnParticles(b.x, b.y, 10, 0xFF00E5FF.toInt(), 220f)
-                    floatingTexts.add(FloatingText(b.x, b.y - 16f, "REFLETIDO!", 0xFF00E5FF.toInt()))
-                    continue
-                }
-
                 var blockedByOrbital = false
                 if (player.orbitalShields > 0) {
                     val orbDist = player.radius + 32f
@@ -1391,9 +1577,20 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         if (hypot(b.x - ox, b.y - oy) < b.radius + 16f) {
                             SoundEngine.play(SfxType.DEFLECT)
                             player.orbitalShields--
+                            player.orbitalRegenTimer = 6.5f
                             spawnParticles(ox, oy, 12, 0xFF66BB6A.toInt(), 240f)
-                            floatingTexts.add(FloatingText(ox, oy - 14f, "ESCUDO BLOQUEOU!", 0xFF66BB6A.toInt()))
-                            blockedByOrbital = true
+                            // Passiva Placas Orbitais Nv.2+ reflete a bala de volta!
+                            if (player.passiveLevel(PassiveCardId.MIRROR_SHIELD) >= 2) {
+                                b.fromPlayer = true
+                                b.vx = -b.vx * 1.6f
+                                b.vy = -b.vy * 1.6f
+                                b.damage = 26
+                                b.color = 0xFF00E5FF.toInt()
+                                floatingTexts.add(FloatingText(ox, oy - 14f, "REFLETIDO!", 0xFF00E5FF.toInt()))
+                            } else {
+                                floatingTexts.add(FloatingText(ox, oy - 14f, "BLOQUEADO!", 0xFF66BB6A.toInt()))
+                                blockedByOrbital = true
+                            }
                             break
                         }
                     }
@@ -1427,12 +1624,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private fun damageEnemy(e: Enemy, amount: Int, iter: MutableIterator<Enemy>, textColor: Int = 0xFFFFEE58.toInt()) {
         var mult = 1.0f
         if (player.hero.id == HeroId.PYROMANCER && e.burnTimer > 0f) mult *= 1.35f
-        if (player.berserkTimer > 0f) mult *= 1.55f
 
         val finalDamage = (amount * mult).toInt()
         e.hp -= finalDamage
         e.hitFlash = 0.1f
-        player.energy = min(player.maxEnergy, player.energy + 2.5f)
         floatingTexts.add(FloatingText(e.x, e.y - e.radius, "-$finalDamage", textColor))
         if (e.hp <= 0) {
             registerKill(e)
@@ -1444,16 +1639,25 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         kills++
         metaSave.totalKills++
         val baseScrap = if (e.kind == EnemyKind.BOSS_REACTOR) 35 else if (e.kind == EnemyKind.BRUTE) 5 else 2
-        val bonusScrap = if (player.scrapMagnetTimer > 0f) 3 else 0
+        val bonusScrap = player.passiveLevel(PassiveCardId.SCRAP_MAGNET) * 2
         val scrapGain = baseScrap + bonusScrap
         runScrapEarned += scrapGain
         metaSave.scrap += scrapGain
 
-        player.energy = min(player.maxEnergy, player.energy + 8f)
-        if (player.siphonTimer > 0f && player.hp < player.maxHp) {
+        // Dropa Esferas de Energia (estilo Soul Knight!)
+        val orbCount = if (e.kind == EnemyKind.BOSS_REACTOR) 6 else if (e.kind == EnemyKind.BRUTE) 2 else 1
+        for (i in 0 until orbCount) {
+            val a = Random.nextFloat() * 2f * PI.toFloat()
+            energyOrbs.add(EnergyOrb(e.x, e.y, cos(a) * 140f, sin(a) * 140f, amount = 14))
+        }
+
+        // Passiva Sifão Vital: chance de curar +1 HP ao abater
+        val vampLv = player.passiveLevel(PassiveCardId.VAMPIRIC_CORE)
+        if (vampLv > 0 && player.hp < player.maxHp && Random.nextFloat() < (vampLv * 0.12f)) {
             player.hp++
             floatingTexts.add(FloatingText(player.x, player.y - 44f, "+1 HP (SIFÃO)", 0xFF66BB6A.toInt()))
         }
+
         spawnParticles(e.x, e.y, 20, 0xFFFF7043.toInt(), 300f)
         triggerShake(0.08f, 7f)
     }
@@ -1461,19 +1665,27 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private fun damagePlayer(amount: Int) {
         if (player.invulnTimer > 0f || isGameOver) return
 
-        if (player.orbitalShields > 0) {
-            SoundEngine.play(SfxType.DEFLECT)
-            player.orbitalShields--
-            player.invulnTimer = 0.55f
-            spawnParticles(player.x, player.y, 14, 0xFF66BB6A.toInt(), 250f)
-            floatingTexts.add(FloatingText(player.x, player.y - 42f, "PLACA ABSORVEU!", 0xFF66BB6A.toInt()))
-            return
-        }
-
         SoundEngine.play(SfxType.HIT_PLAYER)
-        player.invulnTimer = 0.75f
-        player.shieldRegenDelay = 3.2f
+        player.invulnTimer = 0.78f
+        player.shieldRegenDelay = 3.0f
         triggerShake(0.18f, 14f)
+
+        // Passiva Armadura PEM: solta pulso atordoante ao sofrer dano
+        val empArmorLv = player.passiveLevel(PassiveCardId.REACTIVE_ARMOR)
+        if (empArmorLv > 0) {
+            val r = 210f + empArmorLv * 50f
+            shockwaves.add(ShockwaveRing(player.x, player.y, 20f, r, 0xFF29B6F6.toInt()))
+            val bIter = bullets.iterator()
+            while (bIter.hasNext()) {
+                val b = bIter.next()
+                if (!b.fromPlayer && hypot(b.x - player.x, b.y - player.y) <= r) bIter.remove()
+            }
+            for (e in enemies) {
+                if (hypot(e.x - player.x, e.y - player.y) <= r) {
+                    e.stunTimer = max(e.stunTimer, 1.5f + empArmorLv * 0.5f)
+                }
+            }
+        }
 
         var remaining = amount.toFloat()
         if (player.shield > 0f) {
@@ -1600,11 +1812,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (!holder.surface.isValid) return
         val canvas: Canvas = holder.lockCanvas() ?: return
         try {
-            if (screenState == GameScreenState.SHELTER_HUB) {
-                drawShelterHub(canvas)
-                return
-            }
-
             canvas.drawColor(0xFF0C0E11.toInt())
 
             val shakeX = if (shakeTimer > 0f) (Random.nextFloat() - 0.5f) * 2f * shakeIntensity else 0f
@@ -1615,11 +1822,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             canvas.save()
             canvas.translate(offsetX, offsetY)
 
-            drawDungeon(canvas)
-            drawInteractables(canvas)
+            if (location == GameLocation.SHELTER_BASE) {
+                drawShelterBaseWorld(canvas)
+            } else {
+                drawDungeon(canvas)
+                drawInteractables(canvas)
+            }
+
             drawStasisFields(canvas)
             drawMines(canvas)
             drawTurrets(canvas)
+            drawEnergyOrbs(canvas)
             drawShockwaves(canvas)
             drawEnemies(canvas)
             if (!isGameOver) drawPlayer(canvas)
@@ -1631,12 +1844,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             canvas.restore()
 
             drawHUD(canvas)
-            drawMinimap(canvas)
-            drawBossBar(canvas)
-            drawHandDeck(canvas)
+            if (location == GameLocation.DUNGEON_RUN) {
+                drawMinimap(canvas)
+                drawBossBar(canvas)
+            }
             drawControls(canvas)
 
-            if (isPaused) {
+            if (isWorkbenchOpen) {
+                drawWorkbenchModal(canvas)
+            } else if (isDeckModalOpen) {
+                drawDeckModal(canvas)
+            } else if (isPaused) {
                 drawPauseOverlay(canvas)
             } else if (isDrafting) {
                 drawDraftOverlay(canvas)
@@ -1648,154 +1866,141 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
-    private fun drawShelterHub(canvas: Canvas) {
-        canvas.drawColor(0xFF101318.toInt())
+    private fun drawTileFloor(canvas: Canvas, rect: RectF, biome: BiomeTheme) {
+        val tileSize = 80f
+        var y = rect.top
+        var row = 0
+        while (y < rect.bottom) {
+            var x = rect.left
+            var col = 0
+            while (x < rect.right) {
+                val r = min(x + tileSize, rect.right)
+                val b = min(y + tileSize, rect.bottom)
+                paint.style = Paint.Style.FILL
+                paint.color = if ((row + col) % 2 == 0) biome.floorColor else biome.floorAltColor
+                canvas.drawRect(x, y, r, b, paint)
 
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.5f
+                paint.color = biome.gridColor
+                canvas.drawRect(x, y, r, b, paint)
+                x += tileSize
+                col++
+            }
+            y += tileSize
+            row++
+        }
+    }
+
+    private fun drawShelterBaseWorld(canvas: Canvas) {
+        val biome = BiomeCatalog.shelterBase
+        drawTileFloor(canvas, baseRect, biome)
+
+        // Tapete central do Abrigo
         paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.LEFT
-        paint.textSize = 34f
-        paint.color = 0xFFFFCA28.toInt()
-        canvas.drawText("CINZA & CHUMBO — O ABRIGO", 40f, 52f, paint)
-
-        paint.textSize = 18f
-        paint.color = Color.LTGRAY
-        canvas.drawText("Recorde: Andar ${metaSave.bestFloor}   •   Abates Totais: ${metaSave.totalKills}", 40f, 82f, paint)
-
-        // Botão Áudio no Hub
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFF1E2630.toInt()
-        canvas.drawRoundRect(hubSoundBtnRect, 10f, 10f, paint)
+        paint.color = 0xFF1A2029.toInt()
+        canvas.drawRoundRect(RectF(-260f, -220f, 260f, 240f), 18f, 18f, paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.5f
-        paint.color = if (metaSave.soundEnabled) 0xFF00E676.toInt() else Color.GRAY
-        canvas.drawRoundRect(hubSoundBtnRect, 10f, 10f, paint)
+        paint.strokeWidth = 3f
+        paint.color = 0xFF37474F.toInt()
+        canvas.drawRoundRect(RectF(-260f, -220f, 260f, 240f), 18f, 18f, paint)
 
+        // Paredes 2.5D da Base
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 14f
+        paint.color = biome.wallColor
+        canvas.drawRect(baseRect, paint)
+        paint.strokeWidth = 6f
+        paint.color = biome.wallTopColor
+        canvas.drawRect(baseRect.left - 4f, baseRect.top - 4f, baseRect.right + 4f, baseRect.bottom + 4f, paint)
+
+        // Boneco de Treino (lado direito inferior)
         paint.style = Paint.Style.FILL
+        paint.color = 0x55000000
+        canvas.drawOval(RectF(dummyPosX - 24f, dummyPosY + 20f, dummyPosX + 24f, dummyPosY + 36f), paint)
+        sprites.drawSprite(canvas, sprites.getDummySprite(), dummyPosX, dummyPosY, 64f, 64f)
         paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 18f
-        paint.color = Color.WHITE
-        canvas.drawText(if (metaSave.soundEnabled) "SOM: ON" else "SOM: OFF", hubSoundBtnRect.centerX(), hubSoundBtnRect.centerY() + 6f, paint)
+        paint.textSize = 16f
+        paint.color = Color.LTGRAY
+        canvas.drawText("ALVO DE TREINO", dummyPosX, dummyPosY - 40f, paint)
 
-        // Saldo de Sucata
-        paint.textAlign = Paint.Align.RIGHT
-        paint.textSize = 28f
-        paint.color = 0xFFFFB300.toInt()
-        canvas.drawText("SUCATA: ${metaSave.scrap}", screenW - 40f, 56f, paint)
-
-        // Cards dos 3 Personagens
-        val selectedId = metaSave.selectedHeroId
-        for (i in HeroCatalog.heroes.indices) {
-            val hero = HeroCatalog.heroes[i]
-            val rect = heroCardRects[i]
-            val unlocked = metaSave.isHeroUnlocked(hero.id)
-            val isSelected = (hero.id == selectedId)
-
-            paint.style = Paint.Style.FILL
-            paint.color = if (isSelected) 0xFF1C2530.toInt() else 0xFF161A20.toInt()
-            canvas.drawRoundRect(rect, 16f, 16f, paint)
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (isSelected) 5f else 2.5f
-            paint.color = if (isSelected) hero.bodyColor else if (unlocked) 0xFF455A64.toInt() else 0xFF263238.toInt()
-            canvas.drawRoundRect(rect, 16f, 16f, paint)
-
-            val avatarX = rect.left + 58f
-            val avatarY = rect.top + 62f
-            paint.style = Paint.Style.FILL
-            paint.color = if (unlocked) hero.bodyColor else 0xFF37474F.toInt()
-            canvas.drawCircle(avatarX, avatarY, 30f, paint)
-            paint.color = if (unlocked) hero.visorColor else Color.GRAY
-            canvas.drawCircle(avatarX + 12f, avatarY, 10f, paint)
-
-            paint.textAlign = Paint.Align.LEFT
-            paint.textSize = 21f
-            paint.color = if (unlocked) Color.WHITE else Color.GRAY
-            canvas.drawText(hero.name, rect.left + 104f, rect.top + 52f, paint)
-
-            paint.textSize = 15f
-            paint.color = hero.visorColor
-            canvas.drawText(hero.title, rect.left + 104f, rect.top + 76f, paint)
-
-            paint.textSize = 16f
-            paint.color = 0xFFCFD8DC.toInt()
-            canvas.drawText(
-                "HP: ${hero.baseHp}   |   ESC: ${hero.baseShield}   |   EN: ${hero.baseEnergy}",
-                rect.left + 22f,
-                rect.top + 124f,
-                paint
-            )
-
-            paint.textSize = 15f
-            paint.color = 0xFFFFCA28.toInt()
-            canvas.drawText("Ativa [${hero.skillName}]: ${hero.skillDesc}", rect.left + 22f, rect.top + 158f, paint)
-
-            paint.color = 0xFF80DEEA.toInt()
-            canvas.drawText(hero.passiveDesc, rect.left + 22f, rect.top + 188f, paint)
-
-            paint.color = 0xFFB0BEC5.toInt()
-            val wNames = hero.starterWeapons.joinToString(" + ") { it.name }
-            canvas.drawText("Arsenal: $wNames", rect.left + 22f, rect.top + 218f, paint)
-
-            paint.textAlign = Paint.Align.CENTER
-            paint.textSize = 18f
-            when {
-                isSelected -> {
+        // Estações interativas da Base
+        for (spot in baseSpots) {
+            val isNear = (spot === nearestBaseSpot)
+            when (spot.type) {
+                BaseSpotType.DUNGEON_PORTAL -> {
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0x4400E676
+                    canvas.drawCircle(spot.x, spot.y, 72f, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 6f
                     paint.color = 0xFF00E676.toInt()
-                    canvas.drawText("[ SELECIONADO ]", rect.centerX(), rect.bottom - 18f, paint)
+                    canvas.drawCircle(spot.x, spot.y, 56f, paint)
+
+                    paint.style = Paint.Style.FILL
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = 21f
+                    paint.color = 0xFF00E676.toInt()
+                    canvas.drawText("PORTAL DA ZONA CONTAMINADA", spot.x, spot.y - 72f, paint)
                 }
-                unlocked -> {
-                    paint.color = Color.WHITE
-                    canvas.drawText("Toque para selecionar", rect.centerX(), rect.bottom - 18f, paint)
+                BaseSpotType.HERO_NPC -> {
+                    val hero = spot.heroSpec ?: continue
+                    val unlocked = metaSave.isHeroUnlocked(hero.id)
+                    val isSelected = (metaSave.selectedHeroId == hero.id)
+
+                    // Sombra e anel de destaque no chão
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0x55000000
+                    canvas.drawOval(RectF(spot.x - 24f, spot.y + 20f, spot.x + 24f, spot.y + 36f), paint)
+
+                    if (isNear || isSelected) {
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 3f
+                        paint.color = if (isSelected) 0xFF00E676.toInt() else 0xFFFFCA28.toInt()
+                        canvas.drawOval(RectF(spot.x - 34f, spot.y + 14f, spot.x + 34f, spot.y + 40f), paint)
+                    }
+
+                    sprites.drawSprite(canvas, sprites.getHeroSprite(hero.id, 0), spot.x, spot.y, 68f, 68f)
+
+                    paint.style = Paint.Style.FILL
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = 18f
+                    paint.color = if (isSelected) 0xFF00E676.toInt() else if (unlocked) Color.WHITE else 0xFFFFCA28.toInt()
+                    canvas.drawText(hero.name, spot.x, spot.y - 46f, paint)
+
+                    paint.textSize = 14f
+                    val status = when {
+                        isSelected -> "[ ATIVO ]"
+                        unlocked -> "Toque p/ trocar"
+                        else -> "Desbloquear: ${hero.unlockCost} Sucata"
+                    }
+                    paint.color = Color.LTGRAY
+                    canvas.drawText(status, spot.x, spot.y + 54f, paint)
                 }
-                else -> {
-                    paint.color = if (metaSave.scrap >= hero.unlockCost) 0xFFFFCA28.toInt() else 0xFFEF5350.toInt()
-                    canvas.drawText("DESBLOQUEAR: ${hero.unlockCost} SUCATA", rect.centerX(), rect.bottom - 18f, paint)
+                BaseSpotType.WORKBENCH -> {
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0x55000000
+                    canvas.drawOval(RectF(spot.x - 32f, spot.y + 18f, spot.x + 32f, spot.y + 34f), paint)
+                    sprites.drawSprite(canvas, sprites.getWorkbenchSprite(), spot.x, spot.y, 76f, 76f)
+
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = 18f
+                    paint.color = 0xFFFFCA28.toInt()
+                    canvas.drawText("OFICINA DE MELHORIAS", spot.x, spot.y - 44f, paint)
+                }
+                BaseSpotType.BASE_CHEST -> {
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0x55000000
+                    canvas.drawOval(RectF(spot.x - 26f, spot.y + 18f, spot.x + 26f, spot.y + 34f), paint)
+                    sprites.drawSprite(canvas, sprites.getChestSprite(baseChestOpened), spot.x, spot.y, 64f, 64f)
+
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = 17f
+                    paint.color = if (baseChestOpened) Color.GRAY else 0xFFFFCA28.toInt()
+                    canvas.drawText(if (baseChestOpened) "BAÚ ABERTO" else "BAÚ DE ARMA INICIAL", spot.x, spot.y - 40f, paint)
                 }
             }
         }
-
-        drawUpgradeBox(canvas, upgradeHpRect, "BLINDAGEM (+1 HP)", metaSave.hpUpgradeLevel, 0xFFEF5350.toInt())
-        drawUpgradeBox(canvas, upgradeShieldRect, "GERADOR (+1 ESCUDO)", metaSave.shieldUpgradeLevel, 0xFF42A5F5.toInt())
-        drawUpgradeBox(canvas, upgradeEnergyRect, "BATERIA (+15 ENERGIA)", metaSave.energyUpgradeLevel, 0xFFFFB300.toInt())
-
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFFD84315.toInt()
-        canvas.drawRoundRect(enterZoneBtnRect, 16f, 16f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 4f
-        paint.color = 0xFFFFCA28.toInt()
-        canvas.drawRoundRect(enterZoneBtnRect, 16f, 16f, paint)
-
-        paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 25f
-        paint.color = Color.WHITE
-        canvas.drawText("ENTRAR NA ZONA CONTAMINADA", enterZoneBtnRect.centerX(), enterZoneBtnRect.centerY() + 9f, paint)
-    }
-
-    private fun drawUpgradeBox(canvas: Canvas, rect: RectF, title: String, level: Int, color: Int) {
-        val isMax = level >= 5
-        val cost = metaSave.getUpgradeCost(level)
-
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFF171C22.toInt()
-        canvas.drawRoundRect(rect, 12f, 12f, paint)
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 3f
-        paint.color = color
-        canvas.drawRoundRect(rect, 12f, 12f, paint)
-
-        paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.LEFT
-        paint.textSize = 17f
-        paint.color = Color.WHITE
-        canvas.drawText("$title  [Nv.$level/5]", rect.left + 16f, rect.top + 30f, paint)
-
-        paint.textSize = 16f
-        paint.color = if (isMax) 0xFF00E676.toInt() else if (metaSave.scrap >= cost) 0xFFFFCA28.toInt() else Color.GRAY
-        val sub = if (isMax) "NÍVEL MÁXIMO" else "Melhorar: $cost Sucata"
-        canvas.drawText(sub, rect.left + 16f, rect.top + 56f, paint)
     }
 
     private fun drawDungeon(canvas: Canvas) {
@@ -1803,13 +2008,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val biome = dungeon.biome
 
         for (cor in dungeon.corridors) {
-            paint.style = Paint.Style.FILL
-            paint.color = 0xFF181C21.toInt()
-            canvas.drawRect(cor.rect, paint)
-
+            drawTileFloor(canvas, cor.rect, biome)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 6f
-            paint.color = biome.coverFillColor
+            paint.strokeWidth = 8f
+            paint.color = biome.wallColor
             if (cor.isHorizontal) {
                 canvas.drawLine(cor.rect.left, cor.rect.top, cor.rect.right, cor.rect.top, paint)
                 canvas.drawLine(cor.rect.left, cor.rect.bottom, cor.rect.right, cor.rect.bottom, paint)
@@ -1820,26 +2022,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
 
         for (room in dungeon.rooms) {
-            paint.style = Paint.Style.FILL
-            paint.color = biome.floorColor
-            canvas.drawRect(room.rect, paint)
+            drawTileFloor(canvas, room.rect, biome)
 
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2f
-            paint.color = biome.gridColor
-            val grid = 105f
-            var gx = room.rect.left + grid
-            while (gx < room.rect.right) {
-                canvas.drawLine(gx, room.rect.top, gx, room.rect.bottom, paint)
-                gx += grid
-            }
-            var gy = room.rect.top + grid
-            while (gy < room.rect.bottom) {
-                canvas.drawLine(room.rect.left, gy, room.rect.right, gy, paint)
-                gy += grid
-            }
-
-            paint.strokeWidth = 10f
+            paint.strokeWidth = 12f
             paint.color = if (room.type == RoomType.BOSS) 0xFFAB47BC.toInt() else biome.wallColor
 
             if (Direction.NORTH in room.doors) {
@@ -1879,12 +2065,18 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 if (Direction.EAST in room.doors) canvas.drawLine(room.rect.right, room.centerY - dh, room.rect.right, room.centerY + dh, paint)
             }
 
+            // Pilares de cobertura estilo 2.5D
             for (cover in room.covers) {
                 paint.style = Paint.Style.FILL
+                paint.color = 0x66000000
+                canvas.drawRoundRect(
+                    RectF(cover.rect.left + 6f, cover.rect.top + 10f, cover.rect.right + 6f, cover.rect.bottom + 12f),
+                    10f, 10f, paint
+                )
                 paint.color = biome.coverFillColor
                 canvas.drawRoundRect(cover.rect, 10f, 10f, paint)
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 3f
+                paint.strokeWidth = 3.5f
                 paint.color = biome.coverBorderColor
                 canvas.drawRoundRect(cover.rect, 10f, 10f, paint)
             }
@@ -1893,48 +2085,36 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun drawInteractables(canvas: Canvas) {
         for (chest in chests) {
-            val bob = sin(chest.bobPhase) * 4f
-            val r = RectF(chest.x - 32f, chest.y - 24f + bob, chest.x + 32f, chest.y + 24f + bob)
+            val bob = sin(chest.bobPhase) * 3f
             paint.style = Paint.Style.FILL
-            paint.color = if (chest.isOpened) 0xFF455A64.toInt() else 0xFFFFA000.toInt()
-            canvas.drawRoundRect(r, 8f, 8f, paint)
+            paint.color = 0x55000000
+            canvas.drawOval(RectF(chest.x - 28f, chest.y + 18f, chest.x + 28f, chest.y + 34f), paint)
+            sprites.drawSprite(canvas, sprites.getChestSprite(chest.isOpened), chest.x, chest.y + bob, 68f, 68f)
 
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = if (chest.isOpened) Color.GRAY else 0xFFFFECB3.toInt()
-            canvas.drawRoundRect(r, 8f, 8f, paint)
-
-            paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 18f
             paint.color = if (chest.isOpened) Color.LTGRAY else 0xFFFFCA28.toInt()
             val label = if (chest.isOpened) (chest.droppedWeapon?.name ?: "ABERTO") else "BAÚ DE ARMA"
-            canvas.drawText(label, chest.x, chest.y - 34f + bob, paint)
+            canvas.drawText(label, chest.x, chest.y - 40f + bob, paint)
         }
 
         for (term in terminals) {
-            val r = RectF(term.x - 28f, term.y - 32f, term.x + 28f, term.y + 32f)
             paint.style = Paint.Style.FILL
-            paint.color = if (term.isUsed) 0xFF263238.toInt() else 0xFF0288D1.toInt()
-            canvas.drawRoundRect(r, 10f, 10f, paint)
+            paint.color = 0x55000000
+            canvas.drawOval(RectF(term.x - 26f, term.y + 20f, term.x + 26f, term.y + 36f), paint)
+            sprites.drawSprite(canvas, sprites.getTerminalSprite(term.isUsed), term.x, term.y, 70f, 70f)
 
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = if (term.isUsed) Color.GRAY else 0xFF80DEEA.toInt()
-            canvas.drawRoundRect(r, 10f, 10f, paint)
-
-            paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 18f
             paint.color = if (term.isUsed) Color.GRAY else 0xFF29B6F6.toInt()
-            canvas.drawText(if (term.isUsed) "TERMINAL USADO" else "TERMINAL DE CARTAS", term.x, term.y - 42f, paint)
+            canvas.drawText(if (term.isUsed) "TERMINAL USADO" else "TERMINAL DE PASSIVAS", term.x, term.y - 44f, paint)
         }
 
         val portal = floorPortal
         if (portal != null) {
             val pulse = 44f + sin(portal.pulsePhase) * 8f
             paint.style = Paint.Style.FILL
-            paint.color = 0x5526A69A
+            paint.color = 0x5500E676
             canvas.drawCircle(portal.x, portal.y, pulse + 12f, paint)
 
             paint.style = Paint.Style.STROKE
@@ -1947,6 +2127,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             paint.textSize = 20f
             paint.color = 0xFF00E676.toInt()
             canvas.drawText("PORTAL: ANDAR ${floorNum + 1}", portal.x, portal.y - 62f, paint)
+        }
+    }
+
+    private fun drawEnergyOrbs(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        for (orb in energyOrbs) {
+            paint.color = 0x5529B6F6
+            canvas.drawCircle(orb.x, orb.y, 13f, paint)
+            paint.color = 0xFF00E5FF.toInt()
+            canvas.drawCircle(orb.x, orb.y, 7f, paint)
         }
     }
 
@@ -1971,7 +2161,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 3f
-            paint.color = 0xFF26A69A.toInt()
+            paint.color = 0xFF10B981.toInt()
             canvas.drawCircle(t.x, t.y, 20f, paint)
 
             paint.strokeWidth = 7f
@@ -2021,12 +2211,14 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun drawPlayer(canvas: Canvas) {
-        val target = findNearestEnemy(player.x, player.y, 940f)
-        if (target != null) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f
-            paint.color = 0xFFFFC107.toInt()
-            canvas.drawCircle(target.x, target.y, target.radius + 12f, paint)
+        if (location == GameLocation.DUNGEON_RUN) {
+            val target = findNearestEnemy(player.x, player.y, 940f)
+            if (target != null) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                paint.color = 0xFFFFC107.toInt()
+                canvas.drawCircle(target.x, target.y, target.radius + 12f, paint)
+            }
         }
 
         if (player.slashAnimTimer > 0f) {
@@ -2055,56 +2247,42 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             }
         }
 
-        if (player.mirrorShieldTimer > 0f) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = 0xCC00E5FF.toInt()
-            canvas.drawCircle(player.x, player.y, player.radius + 18f, paint)
-        }
-
         if (player.invulnTimer > 0f && ((player.invulnTimer * 20).toInt() % 2 == 0)) return
 
-        if (player.overclockTimer > 0f || player.berserkTimer > 0f) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = if (player.berserkTimer > 0f) 0xAAFF5252.toInt() else 0xAAAB47BC.toInt()
-            canvas.drawCircle(player.x, player.y, player.radius + 9f, paint)
-        }
-
-        val backX = player.x - cos(player.aimAngle) * 18f
-        val backY = player.y - sin(player.aimAngle) * 18f
+        // Sombra no chão estilo Soul Knight
         paint.style = Paint.Style.FILL
-        paint.color = 0xFF37474F.toInt()
-        canvas.drawCircle(backX, backY, 15f, paint)
+        paint.color = 0x66000000
+        canvas.drawOval(RectF(player.x - 24f, player.y + 18f, player.x + 24f, player.y + 34f), paint)
 
-        paint.color = player.hero.bodyColor
-        canvas.drawCircle(player.x, player.y, player.radius, paint)
+        // Sprite Pixel Art do Herói
+        val frame = (player.walkAnimTimer.toInt()) % 2
+        val facingLeft = cos(player.aimAngle) < 0f
+        sprites.drawSprite(canvas, sprites.getHeroSprite(player.hero.id, frame), player.x, player.y, 68f, 68f, facingLeft)
 
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 4f
-        paint.color = Color.WHITE
-        canvas.drawCircle(player.x, player.y, player.radius, paint)
-
-        val visorX = player.x + cos(player.aimAngle) * 12f
-        val visorY = player.y + sin(player.aimAngle) * 12f
-        paint.style = Paint.Style.FILL
-        paint.color = player.hero.visorColor
-        canvas.drawCircle(visorX, visorY, 9f, paint)
-
-        val gunLen = if (player.currentWeapon.type == WeaponType.MACHETE || player.currentWeapon.type == WeaponType.HYDRAULIC_HAMMER) 50f else 42f
-        paint.strokeWidth = 9f
-        paint.color = player.currentWeapon.color
-        canvas.drawLine(
-            player.x + cos(player.aimAngle) * 14f,
-            player.y + sin(player.aimAngle) * 14f,
-            player.x + cos(player.aimAngle) * gunLen,
-            player.y + sin(player.aimAngle) * gunLen,
-            paint
+        // Sprite Pixel Art da Arma na mão
+        val wBmp = sprites.getWeaponSprite(player.currentWeapon.type)
+        val isMelee = player.currentWeapon.type == WeaponType.MACHETE || player.currentWeapon.type == WeaponType.HYDRAULIC_HAMMER
+        sprites.drawWeapon(
+            canvas,
+            wBmp,
+            player.x,
+            player.y + 6f,
+            player.aimAngle,
+            if (isMelee) 60f else 54f,
+            if (isMelee) 32f else 28f
         )
     }
 
     private fun drawEnemies(canvas: Canvas) {
         for (e in enemies) {
+            // Sombra
+            paint.style = Paint.Style.FILL
+            paint.color = 0x66000000
+            canvas.drawOval(
+                RectF(e.x - e.radius * 0.9f, e.y + e.radius * 0.6f, e.x + e.radius * 0.9f, e.y + e.radius * 1.15f),
+                paint
+            )
+
             if (e.burnTimer > 0f) {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 4f
@@ -2119,37 +2297,29 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 canvas.drawCircle(e.x, e.y, e.radius + 9f, paint)
             }
 
-            paint.style = Paint.Style.FILL
-            paint.color = when {
-                e.hitFlash > 0f -> Color.WHITE
-                e.chillTimer > 0f -> 0xFF4DD0E1.toInt()
-                e.kind == EnemyKind.CRAWLER -> 0xFFE53935.toInt()
-                e.kind == EnemyKind.GUNNER -> 0xFF8E24AA.toInt()
-                e.kind == EnemyKind.BRUTE -> 0xFFD84315.toInt()
-                else -> 0xFF6A1B9A.toInt()
+            val size = if (e.kind == EnemyKind.BOSS_REACTOR) 128f else if (e.kind == EnemyKind.BRUTE) 78f else 62f
+            val facingLeft = player.x < e.x
+            sprites.drawSprite(canvas, sprites.getEnemySprite(e.kind), e.x, e.y, size, size, facingLeft)
+
+            if (e.hitFlash > 0f) {
+                paint.style = Paint.Style.FILL
+                paint.color = 0x88FFFFFF.toInt()
+                canvas.drawCircle(e.x, e.y, e.radius, paint)
             }
-            canvas.drawCircle(e.x, e.y, e.radius, paint)
 
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (e.kind == EnemyKind.BOSS_REACTOR) 6f else 3f
-            paint.color = if (e.stunTimer > 0f) 0xFF29B6F6.toInt() else if (e.kind == EnemyKind.BOSS_REACTOR) 0xFFFFCA28.toInt() else 0xFF111111.toInt()
-            canvas.drawCircle(e.x, e.y, e.radius, paint)
-
-            val ang = atan2(player.y - e.y, player.x - e.x)
-            paint.style = Paint.Style.FILL
-            paint.color = if (e.stunTimer > 0f) 0xFF29B6F6.toInt() else 0xFFFFEB3B.toInt()
-            canvas.drawCircle(
-                e.x + cos(ang) * (e.radius * 0.45f),
-                e.y + sin(ang) * (e.radius * 0.45f),
-                if (e.kind == EnemyKind.BOSS_REACTOR) 14f else 6f,
-                paint
-            )
+            if (e.stunTimer > 0f) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                paint.color = 0xFF29B6F6.toInt()
+                canvas.drawCircle(e.x, e.y, e.radius + 4f, paint)
+            }
 
             if (e.kind != EnemyKind.BOSS_REACTOR) {
                 val barW = e.radius * 2f
                 val barH = 6f
                 val bx = e.x - barW / 2f
-                val by = e.y - e.radius - 14f
+                val by = e.y - e.radius - 16f
+                paint.style = Paint.Style.FILL
                 paint.color = 0x99000000.toInt()
                 canvas.drawRect(bx, by, bx + barW, by + barH, paint)
                 paint.color = 0xFFEF5350.toInt()
@@ -2170,6 +2340,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 paint.style = Paint.Style.FILL
             } else {
                 canvas.drawCircle(b.x, b.y, b.radius, paint)
+                paint.color = Color.WHITE
+                canvas.drawCircle(b.x, b.y, b.radius * 0.45f, paint)
             }
         }
     }
@@ -2179,7 +2351,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         for (p in particles) {
             paint.color = p.color
             paint.alpha = ((p.life / p.maxLife) * 255).toInt().coerceIn(0, 255)
-            canvas.drawCircle(p.x, p.y, p.size, paint)
+            canvas.drawRect(p.x - p.size / 2f, p.y - p.size / 2f, p.x + p.size / 2f, p.y + p.size / 2f, paint)
         }
         paint.alpha = 255
     }
@@ -2195,27 +2367,28 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun drawHUD(canvas: Canvas) {
+        // Painel estilo Soul Knight (HP, Escudo, Energia)
         paint.style = Paint.Style.FILL
-        paint.color = 0xBB0D0F12.toInt()
-        canvas.drawRoundRect(RectF(20f, 16f, 405f, 184f), 14f, 14f, paint)
+        paint.color = 0xCC0D0F12.toInt()
+        canvas.drawRoundRect(RectF(20f, 16f, 395f, 164f), 14f, 14f, paint)
 
         paint.color = 0xFF331111.toInt()
-        canvas.drawRoundRect(RectF(36f, 30f, 385f, 54f), 7f, 7f, paint)
+        canvas.drawRoundRect(RectF(36f, 30f, 375f, 54f), 7f, 7f, paint)
         paint.color = 0xFFEF5350.toInt()
         val hpRatio = (player.hp.toFloat() / player.maxHp).coerceIn(0f, 1f)
-        canvas.drawRoundRect(RectF(36f, 30f, 36f + 349f * hpRatio, 54f), 7f, 7f, paint)
+        canvas.drawRoundRect(RectF(36f, 30f, 36f + 339f * hpRatio, 54f), 7f, 7f, paint)
 
         paint.color = 0xFF102538.toInt()
-        canvas.drawRoundRect(RectF(36f, 62f, 385f, 84f), 7f, 7f, paint)
+        canvas.drawRoundRect(RectF(36f, 62f, 375f, 84f), 7f, 7f, paint)
         paint.color = 0xFF42A5F5.toInt()
         val shRatio = (player.shield / player.maxShield).coerceIn(0f, 1f)
-        canvas.drawRoundRect(RectF(36f, 62f, 36f + 349f * shRatio, 84f), 7f, 7f, paint)
+        canvas.drawRoundRect(RectF(36f, 62f, 36f + 339f * shRatio, 84f), 7f, 7f, paint)
 
-        paint.color = 0xFF2B2108.toInt()
-        canvas.drawRoundRect(RectF(36f, 92f, 385f, 114f), 7f, 7f, paint)
-        paint.color = 0xFFFFB300.toInt()
+        paint.color = 0xFF0A2938.toInt()
+        canvas.drawRoundRect(RectF(36f, 92f, 375f, 114f), 7f, 7f, paint)
+        paint.color = 0xFF00B0FF.toInt()
         val enRatio = (player.energy / player.maxEnergy).coerceIn(0f, 1f)
-        canvas.drawRoundRect(RectF(36f, 92f, 36f + 349f * enRatio, 114f), 7f, 7f, paint)
+        canvas.drawRoundRect(RectF(36f, 92f, 36f + 339f * enRatio, 114f), 7f, 7f, paint)
 
         paint.textAlign = Paint.Align.LEFT
         paint.textSize = 18f
@@ -2224,34 +2397,71 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         canvas.drawText("ESC ${player.shield.toInt()}/${player.maxShield.toInt()}", 46f, 79f, paint)
         canvas.drawText("ENERGIA ${player.energy.toInt()}/${player.maxEnergy.toInt()}", 46f, 109f, paint)
 
+        val costTag = if (player.currentWeapon.energyCost == 0) "0 EN" else "${player.currentWeapon.energyCost} EN"
         paint.color = player.currentWeapon.color
-        canvas.drawText("ARMA: ${player.currentWeapon.name}", 36f, 140f, paint)
+        canvas.drawText("${player.currentWeapon.name} [$costTag]", 36f, 144f, paint)
 
-        paint.textSize = 16f
-        paint.color = 0xFFFFCA28.toInt()
-        canvas.drawText("SUCATA: ${metaSave.scrap} (+$runScrapEarned)", 36f, 166f, paint)
+        // Botão Pausa & Botão Ver Deck de Passivas
+        drawHudChip(canvas, pauseBtnRect, "PAUSA", Color.GRAY)
+        drawHudChip(canvas, deckHudBtnRect, "PASSIVAS (${player.passiveDeck.size})", 0xFF29B6F6.toInt())
 
-        // Botão Pausa
-        paint.style = Paint.Style.FILL
-        paint.color = 0xBB0D0F12.toInt()
-        canvas.drawRoundRect(pauseBtnRect, 10f, 10f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.5f
-        paint.color = Color.GRAY
-        canvas.drawRoundRect(pauseBtnRect, 10f, 10f, paint)
+        // Saldo de Sucata no topo direito quando está na Base
+        if (location == GameLocation.SHELTER_BASE) {
+            paint.textAlign = Paint.Align.RIGHT
+            paint.textSize = 26f
+            paint.color = 0xFFFFB300.toInt()
+            canvas.drawText("SUCATA: ${metaSave.scrap}", screenW - 28f, 46f, paint)
+            paint.textSize = 18f
+            paint.color = Color.LTGRAY
+            canvas.drawText("Recorde: Andar ${metaSave.bestFloor} • Abates: ${metaSave.totalKills}", screenW - 28f, 74f, paint)
+        }
 
-        paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 17f
-        paint.color = Color.WHITE
-        canvas.drawText("PAUSA", pauseBtnRect.centerX(), pauseBtnRect.centerY() + 6f, paint)
+        // Ícones compactos das cartas passivas ativas logo abaixo do HUD esquerdo
+        var badgeX = 24f
+        val badgeY = 178f
+        for ((cardId, lv) in player.passiveDeck) {
+            val card = PassiveCardCatalog.byId(cardId)
+            val badgeRect = RectF(badgeX, badgeY, badgeX + 135f, badgeY + 32f)
+            paint.style = Paint.Style.FILL
+            paint.color = 0xCC161B22.toInt()
+            canvas.drawRoundRect(badgeRect, 6f, 6f, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2f
+            paint.color = card.category.accentColor
+            canvas.drawRoundRect(badgeRect, 6f, 6f, paint)
+
+            paint.style = Paint.Style.FILL
+            paint.textAlign = Paint.Align.LEFT
+            paint.textSize = 13f
+            paint.color = Color.WHITE
+            val shortName = if (card.name.length > 13) card.name.take(12) + "." else card.name
+            canvas.drawText("$shortName Nv.$lv", badgeX + 7f, badgeY + 21f, paint)
+            badgeX += 142f
+            if (badgeX > screenW * 0.62f) break
+        }
 
         if (bannerTimer > 0f && !isGameOver && !isDrafting && !isPaused) {
             paint.textAlign = Paint.Align.CENTER
-            paint.textSize = 35f
+            paint.textSize = 33f
             paint.color = 0xFFFFCA28.toInt()
-            canvas.drawText(bannerText, screenW / 2f, screenH * 0.24f, paint)
+            canvas.drawText(bannerText, screenW / 2f, screenH * 0.25f, paint)
         }
+    }
+
+    private fun drawHudChip(canvas: Canvas, rect: RectF, label: String, borderColor: Int) {
+        paint.style = Paint.Style.FILL
+        paint.color = 0xCC0D0F12.toInt()
+        canvas.drawRoundRect(rect, 10f, 10f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.5f
+        paint.color = borderColor
+        canvas.drawRoundRect(rect, 10f, 10f, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 16f
+        paint.color = Color.WHITE
+        canvas.drawText(label, rect.centerX(), rect.centerY() + 6f, paint)
     }
 
     private fun drawMinimap(canvas: Canvas) {
@@ -2277,7 +2487,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.LTGRAY
-        canvas.drawText("ABATES: $kills", boxLeft + boxW - 12f, boxTop + 22f, paint)
+        canvas.drawText("SUCATA: ${metaSave.scrap}", boxLeft + boxW - 12f, boxTop + 22f, paint)
 
         val mapCenterX = boxLeft + boxW / 2f
         val mapCenterY = boxTop + boxH / 2f + 12f
@@ -2358,44 +2568,94 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         canvas.drawText("REATOR COLOSSAL — ${boss.hp} / ${boss.maxHp}", screenW / 2f, top + 17f, paint)
     }
 
-    private fun drawHandDeck(canvas: Canvas) {
-        val count = min(handCardRects.size, handCards.size)
-        for (i in 0 until count) {
-            val card = handCards[i]
-            val rect = handCardRects[i]
-            val canAfford = player.energy >= card.cost
+    private fun drawWorkbenchModal(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        paint.color = 0xE6090B0E.toInt()
+        canvas.drawRect(0f, 0f, screenW, screenH, paint)
 
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 36f
+        paint.color = 0xFFFFCA28.toInt()
+        canvas.drawText("OFICINA DO ABRIGO — SUCATA: ${metaSave.scrap}", screenW / 2f, screenH * 0.20f, paint)
+
+        drawUpgradeCard(canvas, upgHpRect, "BLINDAGEM (+1 HP)", metaSave.hpUpgradeLevel, 0xFFEF5350.toInt())
+        drawUpgradeCard(canvas, upgShieldRect, "GERADOR (+1 ESCUDO)", metaSave.shieldUpgradeLevel, 0xFF42A5F5.toInt())
+        drawUpgradeCard(canvas, upgEnergyRect, "BATERIA (+15 ENERGIA)", metaSave.energyUpgradeLevel, 0xFF00B0FF.toInt())
+
+        drawMenuButton(canvas, closeWorkbenchRect, "FECHAR OFICINA", 0xFF37474F.toInt())
+    }
+
+    private fun drawUpgradeCard(canvas: Canvas, rect: RectF, title: String, level: Int, color: Int) {
+        val isMax = level >= 5
+        val cost = metaSave.getUpgradeCost(level)
+
+        paint.style = Paint.Style.FILL
+        paint.color = 0xFF171C22.toInt()
+        canvas.drawRoundRect(rect, 14f, 14f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 4f
+        paint.color = color
+        canvas.drawRoundRect(rect, 14f, 14f, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 19f
+        paint.color = Color.WHITE
+        canvas.drawText(title, rect.centerX(), rect.top + 42f, paint)
+
+        paint.textSize = 18f
+        paint.color = color
+        canvas.drawText("Nível $level / 5", rect.centerX(), rect.top + 78f, paint)
+
+        paint.textSize = 18f
+        paint.color = if (isMax) 0xFF00E676.toInt() else if (metaSave.scrap >= cost) 0xFFFFCA28.toInt() else Color.GRAY
+        canvas.drawText(if (isMax) "MÁXIMO" else "Melhorar: $cost Sucata", rect.centerX(), rect.bottom - 24f, paint)
+    }
+
+    private fun drawDeckModal(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        paint.color = 0xE6090B0E.toInt()
+        canvas.drawRect(0f, 0f, screenW, screenH, paint)
+
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 34f
+        paint.color = 0xFF29B6F6.toInt()
+        canvas.drawText("DECK DE HABILIDADES PASSIVAS — ${player.hero.name}", screenW / 2f, 58f, paint)
+
+        val entries = player.passiveDeck.entries.toList()
+        val cols = 3
+        val cardW = (screenW - 140f) / cols
+        val cardH = 105f
+        for (i in entries.indices) {
+            val (id, lv) = entries[i]
+            val card = PassiveCardCatalog.byId(id)
+            val row = i / cols
+            val col = i % cols
+            val left = 40f + col * (cardW + 30f)
+            val top = 96f + row * (cardH + 18f)
+            if (top + cardH > screenH - 105f) break
+
+            val r = RectF(left, top, left + cardW, top + cardH)
             paint.style = Paint.Style.FILL
-            paint.color = if (canAfford) 0xE6161B22.toInt() else 0xAA121417.toInt()
-            canvas.drawRoundRect(rect, 12f, 12f, paint)
-
+            paint.color = 0xFF1A2029.toInt()
+            canvas.drawRoundRect(r, 12f, 12f, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (canAfford) 4f else 2f
-            paint.color = if (canAfford) card.category.accentColor else 0xFF455A64.toInt()
-            canvas.drawRoundRect(rect, 12f, 12f, paint)
+            paint.strokeWidth = 3f
+            paint.color = card.category.accentColor
+            canvas.drawRoundRect(r, 12f, 12f, paint)
 
             paint.style = Paint.Style.FILL
-            paint.color = if (canAfford) 0xFFFFB300.toInt() else 0xFF455A64.toInt()
-            canvas.drawCircle(rect.right - 20f, rect.top + 19f, 14f, paint)
-
-            paint.textAlign = Paint.Align.CENTER
-            paint.textSize = 15f
-            paint.color = Color.BLACK
-            canvas.drawText("${card.cost}", rect.right - 20f, rect.top + 24f, paint)
-
             paint.textAlign = Paint.Align.LEFT
-            paint.textSize = 15f
-            paint.color = if (canAfford) Color.WHITE else Color.GRAY
-            canvas.drawText(card.name, rect.left + 9f, rect.top + 24f, paint)
+            paint.textSize = 18f
+            paint.color = Color.WHITE
+            canvas.drawText("${card.name} [Nv.$lv/${card.maxLevel}]", r.left + 14f, r.top + 32f, paint)
 
-            paint.textSize = 12f
-            paint.color = if (canAfford) 0xFFB0BEC5.toInt() else Color.DKGRAY
-            canvas.drawText(card.shortDesc, rect.left + 9f, rect.top + 50f, paint)
-
-            paint.textSize = 11f
-            paint.color = card.category.accentColor
-            canvas.drawText(card.category.label, rect.left + 9f, rect.bottom - 9f, paint)
+            paint.textSize = 14f
+            paint.color = 0xFFCFD8DC.toInt()
+            canvas.drawText(card.shortDesc, r.left + 14f, r.top + 64f, paint)
         }
+
+        drawMenuButton(canvas, closeDeckModalRect, "FECHAR DECK", 0xFF37474F.toInt())
     }
 
     private fun drawPauseOverlay(canvas: Canvas) {
@@ -2406,25 +2666,18 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.textAlign = Paint.Align.CENTER
         paint.textSize = 44f
         paint.color = 0xFFFFCA28.toInt()
-        canvas.drawText("EXPEDIÇÃO PAUSADA", screenW / 2f, screenH * 0.24f, paint)
+        canvas.drawText("JOGO PAUSADO", screenW / 2f, screenH * 0.24f, paint)
 
-        paint.textSize = 21f
-        paint.color = Color.LTGRAY
-        canvas.drawText(
-            "${player.hero.name}  •  Andar $floorNum (${dungeon.biome.name})  •  Deck: ${fullDeck.size} cartas",
-            screenW / 2f,
-            screenH * 0.34f,
-            paint
-        )
-
-        drawMenuButton(canvas, resumeBtnRect, "CONTINUAR EXPEDIÇÃO", 0xFF26A69A.toInt())
+        drawMenuButton(canvas, resumeBtnRect, "CONTINUAR", 0xFF26A69A.toInt())
         drawMenuButton(
             canvas,
             pauseSoundBtnRect,
             if (metaSave.soundEnabled) "EFEITOS SONOROS: LIGADO" else "EFEITOS SONOROS: DESLIGADO",
             0xFF37474F.toInt()
         )
-        drawMenuButton(canvas, abandonBtnRect, "ABANDONAR E VOLTAR AO ABRIGO", 0xFFD84315.toInt())
+        if (location == GameLocation.DUNGEON_RUN) {
+            drawMenuButton(canvas, abandonBtnRect, "VOLTAR AO ABRIGO", 0xFFD84315.toInt())
+        }
     }
 
     private fun drawMenuButton(canvas: Canvas, rect: RectF, label: String, fillColor: Int) {
@@ -2445,21 +2698,22 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun drawDraftOverlay(canvas: Canvas) {
         paint.style = Paint.Style.FILL
-        paint.color = 0xDD090B0E.toInt()
+        paint.color = 0xE6090B0E.toInt()
         canvas.drawRect(0f, 0f, screenW, screenH, paint)
 
         paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 38f
+        paint.textSize = 36f
         paint.color = 0xFFFFCA28.toInt()
-        canvas.drawText("TERMINAL DE DADOS — ESCOLHA 1 CARTA PARA O DECK", screenW / 2f, screenH * 0.18f, paint)
+        canvas.drawText("ESCOLHA 1 CARTA PASSIVA PARA O SEU DECK", screenW / 2f, screenH * 0.16f, paint)
 
-        paint.textSize = 20f
+        paint.textSize = 19f
         paint.color = Color.LTGRAY
-        canvas.drawText("Adicione uma carta permanente ao seu baralho desta partida", screenW / 2f, screenH * 0.25f, paint)
+        canvas.drawText("Habilidades passivas ficam ativas permanentemente durante toda a partida", screenW / 2f, screenH * 0.23f, paint)
 
         for (i in 0 until min(3, draftOptions.size)) {
             val card = draftOptions[i]
             val rect = draftOptionRects[i]
+            val currentLv = player.passiveLevel(card.id)
 
             paint.style = Paint.Style.FILL
             paint.color = 0xFF1A2029.toInt()
@@ -2472,45 +2726,33 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
             paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.LEFT
-            paint.textSize = 17f
+            paint.textSize = 16f
             paint.color = card.category.accentColor
             canvas.drawText(card.category.label, rect.left + 18f, rect.top + 32f, paint)
 
             paint.textAlign = Paint.Align.RIGHT
-            paint.color = 0xFFFFB300.toInt()
-            canvas.drawText("CUSTO: ${card.cost}", rect.right - 18f, rect.top + 32f, paint)
+            paint.color = 0xFF00E676.toInt()
+            canvas.drawText("Nv.${currentLv + 1}/${card.maxLevel}", rect.right - 18f, rect.top + 32f, paint)
 
             paint.textAlign = Paint.Align.CENTER
-            paint.textSize = 24f
+            paint.textSize = 23f
             paint.color = Color.WHITE
             canvas.drawText(card.name, rect.centerX(), rect.top + 92f, paint)
 
-            paint.textSize = 18f
+            paint.textSize = 16f
             paint.color = 0xFFCFD8DC.toInt()
-            canvas.drawText(card.shortDesc, rect.centerX(), rect.top + 142f, paint)
+            canvas.drawText(card.shortDesc, rect.centerX(), rect.top + 144f, paint)
 
             paint.textSize = 17f
-            paint.color = 0xFF66BB6A.toInt()
-            canvas.drawText("[ TOQUE PARA ADICIONAR ]", rect.centerX(), rect.bottom - 22f, paint)
+            paint.color = 0xFFFFCA28.toInt()
+            canvas.drawText("[ TOQUE PARA EQUIPAR PASSIVA ]", rect.centerX(), rect.bottom - 22f, paint)
         }
 
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFF263238.toInt()
-        canvas.drawRoundRect(skipDraftRect, 12f, 12f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 3f
-        paint.color = Color.GRAY
-        canvas.drawRoundRect(skipDraftRect, 12f, 12f, paint)
-
-        paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 20f
-        paint.color = Color.WHITE
-        canvas.drawText("Pular Carta (+1 HP & Escudo)", skipDraftRect.centerX(), skipDraftRect.centerY() + 7f, paint)
+        drawMenuButton(canvas, skipDraftRect, "Pular Carta (+1 HP & Escudo)", 0xFF263238.toInt())
     }
 
     private fun drawControls(canvas: Canvas) {
-        if (isDrafting || isPaused) return
+        if (isDrafting || isPaused || isWorkbenchOpen || isDeckModalOpen) return
 
         if (movePointerId != -1) {
             paint.style = Paint.Style.STROKE
@@ -2523,22 +2765,26 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             canvas.drawCircle(joyKnobX, joyKnobY, 44f, paint)
         }
 
+        // Botão Principal: na Base vira INTERAGIR quando perto de algo; na Dungeon é ATACAR
+        val nearSpot = if (location == GameLocation.SHELTER_BASE) nearestBaseSpot else null
         paint.style = Paint.Style.FILL
-        paint.color = if (isFiring) 0xCCFF8F00.toInt() else 0x88FF6F00.toInt()
+        paint.color = if (nearSpot != null) 0xCC00C853.toInt() else if (isFiring) 0xCCFF8F00.toInt() else 0x88FF6F00.toInt()
         canvas.drawCircle(fireBtnX, fireBtnY, fireBtnR, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 4f
-        paint.color = 0xFFFFCA28.toInt()
+        paint.color = if (nearSpot != null) 0xFF69F0AE.toInt() else 0xFFFFCA28.toInt()
         canvas.drawCircle(fireBtnX, fireBtnY, fireBtnR, paint)
 
+        // Habilidade Ativa
         val skillReady = player.skillCooldown <= 0f
         paint.style = Paint.Style.FILL
         paint.color = if (skillReady) 0xAA6A1B9A.toInt() else 0x55263238.toInt()
         canvas.drawCircle(skillBtnX, skillBtnY, skillBtnR, paint)
         paint.style = Paint.Style.STROKE
-        paint.color = if (skillReady) player.hero.visorColor else Color.GRAY
+        paint.color = if (skillReady) player.hero.accentColor else Color.GRAY
         canvas.drawCircle(skillBtnX, skillBtnY, skillBtnR, paint)
 
+        // Dash
         val dashReady = player.dashCooldown <= 0f
         paint.style = Paint.Style.FILL
         paint.color = if (dashReady) 0x8800ACC1.toInt() else 0x5537474F.toInt()
@@ -2547,6 +2793,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.color = if (dashReady) 0xFF4DD0E1.toInt() else Color.GRAY
         canvas.drawCircle(dashBtnX, dashBtnY, dashBtnR, paint)
 
+        // Trocar Arma
         paint.style = Paint.Style.FILL
         paint.color = 0x88455A64.toInt()
         canvas.drawCircle(switchBtnX, switchBtnY, switchBtnR, paint)
@@ -2557,8 +2804,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
         paint.color = Color.WHITE
-        paint.textSize = 20f
-        canvas.drawText("ATACAR", fireBtnX, fireBtnY + 7f, paint)
+        paint.textSize = if (nearSpot != null) 18f else 20f
+        canvas.drawText(if (nearSpot != null) "USAR" else "ATACAR", fireBtnX, fireBtnY + 7f, paint)
         paint.textSize = 16f
         val skillText = if (skillReady) player.hero.skillName else "${player.skillCooldown.toInt() + 1}s"
         canvas.drawText(skillText, skillBtnX, skillBtnY + 6f, paint)
@@ -2589,7 +2836,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.color = 0xFFFFB300.toInt()
         paint.textSize = 25f
         canvas.drawText(
-            "Sucata coletada na run: +$runScrapEarned  (Total no Abrigo: ${metaSave.scrap})",
+            "Sucata coletada: +$runScrapEarned  (Total no Abrigo: ${metaSave.scrap})",
             screenW / 2f,
             screenH * 0.53f,
             paint
@@ -2605,61 +2852,45 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val x = event.getX(index)
         val y = event.getY(index)
 
-        if (screenState == GameScreenState.SHELTER_HUB) {
+        if (isWorkbenchOpen) {
             if (action == MotionEvent.ACTION_DOWN) {
-                if (hubSoundBtnRect.contains(x, y)) {
-                    metaSave.soundEnabled = !metaSave.soundEnabled
-                    if (metaSave.soundEnabled) SoundEngine.play(SfxType.CARD_PLAY)
-                    return true
-                }
-
-                for (i in heroCardRects.indices) {
-                    if (heroCardRects[i].contains(x, y)) {
-                        val hero = HeroCatalog.heroes[i]
-                        if (metaSave.isHeroUnlocked(hero.id)) {
-                            metaSave.selectedHeroId = hero.id
-                            SoundEngine.play(SfxType.CARD_PLAY)
-                        } else if (metaSave.unlockHero(hero)) {
-                            metaSave.selectedHeroId = hero.id
+                when {
+                    upgHpRect.contains(x, y) && metaSave.hpUpgradeLevel < 5 -> {
+                        val cost = metaSave.getUpgradeCost(metaSave.hpUpgradeLevel)
+                        if (metaSave.scrap >= cost) {
+                            metaSave.scrap -= cost
+                            metaSave.hpUpgradeLevel++
                             SoundEngine.play(SfxType.PICKUP)
+                            player = buildPlayerFromHero(player.hero, player.x, player.y)
                         }
-                        return true
                     }
+                    upgShieldRect.contains(x, y) && metaSave.shieldUpgradeLevel < 5 -> {
+                        val cost = metaSave.getUpgradeCost(metaSave.shieldUpgradeLevel)
+                        if (metaSave.scrap >= cost) {
+                            metaSave.scrap -= cost
+                            metaSave.shieldUpgradeLevel++
+                            SoundEngine.play(SfxType.PICKUP)
+                            player = buildPlayerFromHero(player.hero, player.x, player.y)
+                        }
+                    }
+                    upgEnergyRect.contains(x, y) && metaSave.energyUpgradeLevel < 5 -> {
+                        val cost = metaSave.getUpgradeCost(metaSave.energyUpgradeLevel)
+                        if (metaSave.scrap >= cost) {
+                            metaSave.scrap -= cost
+                            metaSave.energyUpgradeLevel++
+                            SoundEngine.play(SfxType.PICKUP)
+                            player = buildPlayerFromHero(player.hero, player.x, player.y)
+                        }
+                    }
+                    closeWorkbenchRect.contains(x, y) -> isWorkbenchOpen = false
                 }
+            }
+            return true
+        }
 
-                if (upgradeHpRect.contains(x, y) && metaSave.hpUpgradeLevel < 5) {
-                    val cost = metaSave.getUpgradeCost(metaSave.hpUpgradeLevel)
-                    if (metaSave.scrap >= cost) {
-                        metaSave.scrap -= cost
-                        metaSave.hpUpgradeLevel++
-                        SoundEngine.play(SfxType.PICKUP)
-                    }
-                    return true
-                }
-                if (upgradeShieldRect.contains(x, y) && metaSave.shieldUpgradeLevel < 5) {
-                    val cost = metaSave.getUpgradeCost(metaSave.shieldUpgradeLevel)
-                    if (metaSave.scrap >= cost) {
-                        metaSave.scrap -= cost
-                        metaSave.shieldUpgradeLevel++
-                        SoundEngine.play(SfxType.PICKUP)
-                    }
-                    return true
-                }
-                if (upgradeEnergyRect.contains(x, y) && metaSave.energyUpgradeLevel < 5) {
-                    val cost = metaSave.getUpgradeCost(metaSave.energyUpgradeLevel)
-                    if (metaSave.scrap >= cost) {
-                        metaSave.scrap -= cost
-                        metaSave.energyUpgradeLevel++
-                        SoundEngine.play(SfxType.PICKUP)
-                    }
-                    return true
-                }
-
-                if (enterZoneBtnRect.contains(x, y)) {
-                    SoundEngine.play(SfxType.PICKUP)
-                    startNewRun()
-                    return true
-                }
+        if (isDeckModalOpen) {
+            if (action == MotionEvent.ACTION_DOWN && closeDeckModalRect.contains(x, y)) {
+                isDeckModalOpen = false
             }
             return true
         }
@@ -2672,10 +2903,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         metaSave.soundEnabled = !metaSave.soundEnabled
                         if (metaSave.soundEnabled) SoundEngine.play(SfxType.CARD_PLAY)
                     }
-                    abandonBtnRect.contains(x, y) -> {
+                    abandonBtnRect.contains(x, y) && location == GameLocation.DUNGEON_RUN -> {
                         isPaused = false
                         metaSave.bestFloor = floorNum
-                        screenState = GameScreenState.SHELTER_HUB
+                        enterShelterBase()
                     }
                 }
             }
@@ -2684,7 +2915,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
         if (isGameOver) {
             if (action == MotionEvent.ACTION_DOWN && backToHubRect.contains(x, y)) {
-                screenState = GameScreenState.SHELTER_HUB
+                enterShelterBase()
             }
             return true
         }
@@ -2693,12 +2924,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             if (action == MotionEvent.ACTION_DOWN) {
                 for (i in draftOptionRects.indices) {
                     if (draftOptionRects[i].contains(x, y) && i < draftOptions.size) {
-                        finishDraftWithCard(draftOptions[i])
+                        finishPassiveDraft(draftOptions[i])
                         return true
                     }
                 }
                 if (skipDraftRect.contains(x, y)) {
-                    finishDraftWithCard(null)
+                    finishPassiveDraft(null)
                     return true
                 }
             }
@@ -2717,14 +2948,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     return true
                 }
 
-                for (i in handCardRects.indices) {
-                    if (handCardRects[i].contains(x, y)) {
-                        playHandCard(i)
-                        return true
-                    }
+                if (deckHudBtnRect.contains(x, y)) {
+                    isDeckModalOpen = true
+                    isFiring = false
+                    firePointerId = -1
+                    movePointerId = -1
+                    inputDirX = 0f
+                    inputDirY = 0f
+                    return true
                 }
 
-                if (x < screenW * 0.40f && movePointerId == -1) {
+                if (x < screenW * 0.45f && movePointerId == -1) {
                     movePointerId = pointerId
                     joyBaseX = x
                     joyBaseY = y
@@ -2735,8 +2969,13 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 } else {
                     when {
                         hypot(x - fireBtnX, y - fireBtnY) <= fireBtnR * 1.25f -> {
-                            isFiring = true
-                            firePointerId = pointerId
+                            val spot = if (location == GameLocation.SHELTER_BASE) nearestBaseSpot else null
+                            if (spot != null) {
+                                interactWithBaseSpot(spot)
+                            } else {
+                                isFiring = true
+                                firePointerId = pointerId
+                            }
                         }
                         hypot(x - skillBtnX, y - skillBtnY) <= skillBtnR * 1.3f -> {
                             triggerHeroSkill()

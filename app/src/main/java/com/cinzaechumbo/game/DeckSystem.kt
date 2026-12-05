@@ -8,22 +8,22 @@ enum class CardCategory(val label: String, val accentColor: Int) {
 }
 
 enum class PassiveCardId {
-    INCENDIARY_AMMO,     // Chance de incendiar inimigos em todos os ataques
-    CRYO_AMMO,           // Chance de congelar/retardar inimigos
-    SHRAPNEL_ROUNDS,     // Tiros soltam estilhaços ao atingir
-    SPLIT_BARREL,        // Adiciona projéteis extras em leque
-    PIERCING_ROUNDS,     // Projéteis atravessam múltiplos inimigos
-    ARC_CONDUCTOR,       // Ataques saltam raios elétricos para inimigos próximos
-    RAPID_TRIGGER,       // +18% cadência de tiro por nível
-    LETHAL_CRIT,         // +18% chance de dano crítico duplo por nível
-    SONIC_BLADE,         // Armas corpo-a-corpo disparam ondas cortantes e refletem balas
-    MIRROR_SHIELD,       // Escudo orbital permanente que bloqueia e reflete balas
-    REACTIVE_ARMOR,      // Libera pulso PEM automático ao perder escudo
-    DASH_NOVA,           // Esquivar (Dash) solta explosão/onda atordoante
-    VAMPIRIC_CORE,       // Chance de curar +1 HP ao abater inimigos
-    SCRAP_MAGNET,        // Atrai orbes de energia de longe e gera +Sucata
-    ENERGY_REACTOR,      // +30 Energia Máxima e +50% regeneração de escudo
-    PROXIMITY_LAYER      // Planta mina automática a cada 4 segundos em combate
+    INCENDIARY_AMMO,
+    CRYO_AMMO,
+    SHRAPNEL_ROUNDS,
+    SPLIT_BARREL,
+    PIERCING_ROUNDS,
+    ARC_CONDUCTOR,
+    RAPID_TRIGGER,
+    LETHAL_CRIT,
+    SONIC_BLADE,
+    MIRROR_SHIELD,
+    REACTIVE_ARMOR,
+    DASH_NOVA,
+    VAMPIRIC_CORE,
+    SCRAP_MAGNET,
+    ENERGY_REACTOR,
+    PROXIMITY_LAYER
 }
 
 data class PassiveCard(

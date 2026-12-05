@@ -26,12 +26,10 @@ data class Weapon(
 )
 
 object WeaponCatalog {
-    // Igual Soul Knight: Pistola e armas Melee custam 0 de Energia!
     val pistol = Weapon("Pistola de Ferrolho", WeaponType.PISTOL, damage = 15, cooldown = 0.23f, energyCost = 0, bulletSpeed = 1220f, range = 950f, color = 0xFFFFC107.toInt())
     val machete = Weapon("Facão de Mola", WeaponType.MACHETE, damage = 28, cooldown = 0.33f, energyCost = 0, range = 148f, color = 0xFF4DD0E1.toInt())
     val hammer = Weapon("Marreta Hidráulica", WeaponType.HYDRAULIC_HAMMER, damage = 48, cooldown = 0.62f, energyCost = 0, range = 178f, color = 0xFFFF5252.toInt())
 
-    // Armas de fogo/energia com custo baixo de Energia
     val drumSmg = Weapon("Metralhadora Tambor", WeaponType.DRUM_SMG, damage = 10, cooldown = 0.11f, energyCost = 1, bulletSpeed = 1150f, range = 840f, color = 0xFFFFB74D.toInt())
     val flamethrower = Weapon("Lança-Chamas Sucata", WeaponType.FLAMETHROWER, damage = 8, cooldown = 0.09f, energyCost = 1, bulletSpeed = 690f, range = 370f, color = 0xFFFF5722.toInt())
     val shotgun = Weapon("Escopeta Serrada", WeaponType.SHOTGUN, damage = 11, cooldown = 0.56f, energyCost = 2, bulletSpeed = 1050f, range = 580f, color = 0xFFFF7043.toInt())
@@ -51,7 +49,7 @@ data class Player(
     var x: Float,
     var y: Float,
     val hero: HeroSpec,
-    val radius: Float = 26f,
+    val radius: Float = 24f,
     var hp: Int,
     var maxHp: Int,
     var shield: Float,
@@ -67,11 +65,11 @@ data class Player(
     var dashDirY: Float = 0f,
     var skillCooldown: Float = 0f,
     var attackCooldown: Float = 0f,
+    var muzzleFlashTimer: Float = 0f,
     var slashAnimTimer: Float = 0f,
     var slashAngle: Float = 0f,
     var walkAnimTimer: Float = 0f,
 
-    // Deck de Cartas Passivas (Id -> Nível 1..3)
     val passiveDeck: MutableMap<PassiveCardId, Int> = mutableMapOf(),
     var orbitalShields: Int = 0,
     var orbitalRegenTimer: Float = 0f,
@@ -139,6 +137,8 @@ data class Enemy(
 data class Bullet(
     var x: Float,
     var y: Float,
+    var prevX: Float,
+    var prevY: Float,
     var vx: Float,
     var vy: Float,
     val radius: Float,
@@ -212,6 +212,15 @@ data class Particle(
     val color: Int
 )
 
+data class AmbientDust(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    var alpha: Int,
+    val size: Float
+)
+
 data class FloatingText(
     var x: Float,
     var y: Float,
@@ -220,6 +229,13 @@ data class FloatingText(
     var life: Float = 0.72f
 )
 
+enum class CoverStyle {
+    CRATE_STACK,
+    BARREL_CLUSTER,
+    RUINED_PILLAR
+}
+
 data class CoverBlock(
-    val rect: RectF
+    val rect: RectF,
+    val style: CoverStyle = CoverStyle.RUINED_PILLAR
 )

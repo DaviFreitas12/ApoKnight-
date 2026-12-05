@@ -2,78 +2,83 @@ package com.cinzaechumbo.game
 
 import android.graphics.RectF
 import kotlin.math.abs
+import kotlin.random.Random
 
 data class BiomeTheme(
     val name: String,
     val floorColor: Int,
     val floorAltColor: Int,
-    val gridColor: Int,
-    val wallColor: Int,
+    val crackColor: Int,
+    val mossColor: Int,
+    val wallFrontColor: Int,
     val wallTopColor: Int,
-    val coverFillColor: Int,
-    val coverBorderColor: Int
+    val wallTrimColor: Int
 )
 
 object BiomeCatalog {
+    // Acampamento no Ermo (Madeira, pedra, terra batida e musgo)
     val shelterBase = BiomeTheme(
-        name = "O ABRIGO (BASE)",
-        floorColor = 0xFF232931.toInt(),
-        floorAltColor = 0xFF282F38.toInt(),
-        gridColor = 0xFF1A1F26.toInt(),
-        wallColor = 0xFF455A64.toInt(),
-        wallTopColor = 0xFF607D8B.toInt(),
-        coverFillColor = 0xFF37474F.toInt(),
-        coverBorderColor = 0xFFFFCA28.toInt()
+        name = "ACAMPAMENTO DO ERMO",
+        floorColor = 0xFF3A312A.toInt(),
+        floorAltColor = 0xFF423830.toInt(),
+        crackColor = 0xFF29221D.toInt(),
+        mossColor = 0xFF4D7C0F.toInt(),
+        wallFrontColor = 0xFF44403C.toInt(),
+        wallTopColor = 0xFF57534E.toInt(),
+        wallTrimColor = 0xFFD97706.toInt()
     )
 
-    private val rustSector = BiomeTheme(
-        name = "SETOR FERRUGEM",
-        floorColor = 0xFF1E2229.toInt(),
-        floorAltColor = 0xFF232830.toInt(),
-        gridColor = 0xFF16191F.toInt(),
-        wallColor = 0xFFB83B14.toInt(),
-        wallTopColor = 0xFFE65100.toInt(),
-        coverFillColor = 0xFF37474F.toInt(),
-        coverBorderColor = 0xFFFF8F00.toInt()
+    // Bioma 1: Ruínas de Terracota & Cinzas
+    private val ashRuins = BiomeTheme(
+        name = "RUÍNAS DAS CINZAS",
+        floorColor = 0xFF332A24.toInt(),
+        floorAltColor = 0xFF3B3029.toInt(),
+        crackColor = 0xFF211B17.toInt(),
+        mossColor = 0xFF65A30D.toInt(),
+        wallFrontColor = 0xFF7C2D12.toInt(),
+        wallTopColor = 0xFF9A3412.toInt(),
+        wallTrimColor = 0xFFF59E0B.toInt()
     )
 
-    private val toxicPlant = BiomeTheme(
-        name = "USINA TÓXICA",
-        floorColor = 0xFF19241E.toInt(),
-        floorAltColor = 0xFF1E2B24.toInt(),
-        gridColor = 0xFF121B16.toInt(),
-        wallColor = 0xFF2E7D32.toInt(),
-        wallTopColor = 0xFF4CAF50.toInt(),
-        coverFillColor = 0xFF2E3B32.toInt(),
-        coverBorderColor = 0xFF76FF03.toInt()
+    // Bioma 2: Pântano Mutante / Floresta Contaminada
+    private val mutantSwamp = BiomeTheme(
+        name = "FLORESTA MUTANTE",
+        floorColor = 0xFF243025.toInt(),
+        floorAltColor = 0xFF2B382C.toInt(),
+        crackColor = 0xFF182119.toInt(),
+        mossColor = 0xFF84CC16.toInt(),
+        wallFrontColor = 0xFF365314.toInt(),
+        wallTopColor = 0xFF4D7C0F.toInt(),
+        wallTrimColor = 0xFFA3E635.toInt()
     )
 
-    private val cryoCore = BiomeTheme(
-        name = "NÚCLEO CRIOGÊNICO",
-        floorColor = 0xFF161E29.toInt(),
-        floorAltColor = 0xFF1B2533.toInt(),
-        gridColor = 0xFF10161F.toInt(),
-        wallColor = 0xFF00838F.toInt(),
-        wallTopColor = 0xFF00BCD4.toInt(),
-        coverFillColor = 0xFF283545.toInt(),
-        coverBorderColor = 0xFF00E5FF.toInt()
+    // Bioma 3: Cratera de Obsidiana & Cinza Vulcânica
+    private val obsidianCrater = BiomeTheme(
+        name = "CRATERA DE OBSIDIANA",
+        floorColor = 0xFF292524.toInt(),
+        floorAltColor = 0xFF322D2B.toInt(),
+        crackColor = 0xFF1C1917.toInt(),
+        mossColor = 0xFFEA580C.toInt(),
+        wallFrontColor = 0xFF44403C.toInt(),
+        wallTopColor = 0xFF57534E.toInt(),
+        wallTrimColor = 0xFFEF4444.toInt()
     )
 
     fun forFloor(floorNumber: Int): BiomeTheme {
         return when ((floorNumber - 1) % 3) {
-            0 -> rustSector
-            1 -> toxicPlant
-            else -> cryoCore
+            0 -> ashRuins
+            1 -> mutantSwamp
+            else -> obsidianCrater
         }
     }
 }
 
 enum class RoomType(val label: String, val mapColor: Int) {
-    START("INÍCIO", 0xFF26A69A.toInt()),
-    COMBAT("COMBATE", 0xFFE53935.toInt()),
-    CHEST("ARSENAL", 0xFFFFCA28.toInt()),
-    TERMINAL("TERMINAL", 0xFF29B6F6.toInt()),
-    BOSS("CHEFE", 0xFFAB47BC.toInt())
+    START("INÍCIO", 0xFF84CC16.toInt()),
+    COMBAT("COMBATE", 0xFFEF4444.toInt()),
+    CHEST("ARSENAL", 0xFFF59E0B.toInt()),
+    TERMINAL("TOTEM", 0xFF38BDF8.toInt()),
+    BOSS("CHEFE", 0xFFA855F7.toInt())
 }
 
 enum class Direction(val dx: Int, val dy: Int) {
@@ -260,9 +265,10 @@ object DungeonGenerator {
         val ox = if (room.type == RoomType.BOSS) 320f else 240f
         val oy = if (room.type == RoomType.BOSS) 230f else 170f
 
-        room.covers.add(CoverBlock(RectF(cx - ox - 65f, cy - oy - 45f, cx - ox + 65f, cy - oy + 45f)))
-        room.covers.add(CoverBlock(RectF(cx + ox - 65f, cy - oy - 45f, cx + ox + 65f, cy - oy + 45f)))
-        room.covers.add(CoverBlock(RectF(cx - ox - 65f, cy + oy - 45f, cx - ox + 65f, cy + oy + 45f)))
-        room.covers.add(CoverBlock(RectF(cx + ox - 65f, cy + oy - 45f, cx + ox + 65f, cy + oy + 45f)))
+        val styles = listOf(CoverStyle.CRATE_STACK, CoverStyle.RUINED_PILLAR, CoverStyle.BARREL_CLUSTER)
+        room.covers.add(CoverBlock(RectF(cx - ox - 58f, cy - oy - 42f, cx - ox + 58f, cy - oy + 42f), styles[Random.nextInt(styles.size)]))
+        room.covers.add(CoverBlock(RectF(cx + ox - 58f, cy - oy - 42f, cx + ox + 58f, cy - oy + 42f), styles[Random.nextInt(styles.size)]))
+        room.covers.add(CoverBlock(RectF(cx - ox - 58f, cy + oy - 42f, cx - ox + 58f, cy + oy + 42f), styles[Random.nextInt(styles.size)]))
+        room.covers.add(CoverBlock(RectF(cx + ox - 58f, cy + oy - 42f, cx + ox + 58f, cy + oy + 42f), styles[Random.nextInt(styles.size)]))
     }
 }

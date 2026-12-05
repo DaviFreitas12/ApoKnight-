@@ -11,8 +11,8 @@ android {
         applicationId = "com.cinzaechumbo.game"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.1.0-soulknight"
+        versionCode = 8
+        versionName = "1.3.0-wasteland"
     }
 
     buildTypes {

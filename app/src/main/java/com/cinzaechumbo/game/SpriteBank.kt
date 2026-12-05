@@ -68,6 +68,11 @@ class SpriteBank(context: Context) {
     fun getTerminalSprite(used: Boolean): Bitmap = load(if (used) "terminal_used" else "terminal_active")
     fun getWorkbenchSprite(): Bitmap = load("workbench")
     fun getDummySprite(): Bitmap = load("training_dummy")
+    fun getCrateSprite(): Bitmap = load("prop_crate")
+    fun getBarrelSprite(): Bitmap = load("prop_barrel")
+    fun getBrazierSprite(): Bitmap = load("prop_brazier")
+    fun getRockSprite(): Bitmap = load("prop_rock")
+    fun getPortalGateSprite(): Bitmap = load("portal_gate")
 
     fun drawSprite(canvas: Canvas, bmp: Bitmap, cx: Float, cy: Float, width: Float, height: Float, flipX: Boolean = false) {
         srcRect.set(0, 0, bmp.width, bmp.height)
@@ -91,7 +96,7 @@ class SpriteBank(context: Context) {
         if (facingLeft) {
             canvas.scale(1f, -1f)
         }
-        dstRect.set(4f, -height / 2f, 4f + width, height / 2f)
+        dstRect.set(2f, -height / 2f, 2f + width, height / 2f)
         canvas.drawBitmap(bmp, srcRect, dstRect, pixelPaint)
         canvas.restore()
     }
